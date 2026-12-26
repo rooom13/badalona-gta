@@ -1875,9 +1875,9 @@ export class ChunkBuilder {
       }
     }
 
-    // 5. Authentic Badalona Blue-and-White 3D Street Corner Signs at real intersections!
+    // 5. Authentic Badalona Blue-and-White Enamel Street Plaques mounted directly on CORNER BUILDING FACADES!
     // Group named road nodes into 6m intersection cells to detect real street corners where 2+ streets meet
-    const cellRoads = new Map<string, { x: number; z: number; streets: Map<string, { angle: number; halfW: number }> }>();
+    const cellRoads = new Map<string, { x: number; z: number; streets: Map<string, { dx: number; dz: number }> }>();
     for (const r of data.roads) {
       if (!r.n || r.tu || r.p.length < 2) continue;
       if (
@@ -1891,12 +1891,12 @@ export class ChunkBuilder {
       ) {
         continue;
       }
-      const halfW = r.t === 'primary' ? 5.2 : r.t === 'secondary' ? 4.4 : r.t === 'tertiary' ? 3.8 : 3.2;
       for (let i = 0; i < r.p.length; i++) {
         const [x, z] = r.p[i];
         const j = i < r.p.length - 1 ? i + 1 : i - 1;
         const [nx, nz] = r.p[j];
-        const angle = Math.atan2(nx - x, nz - z);
+        const segLen = Math.hypot(nx - x, nz - z);
+        if (segLen < 0.2) continue;
         const key = `${Math.round(x / 6)}_${Math.round(z / 6)}`;
         let cell = cellRoads.get(key);
         if (!cell) {
@@ -1904,17 +1904,93 @@ export class ChunkBuilder {
           cellRoads.set(key, cell);
         }
         if (!cell.streets.has(r.n)) {
-          cell.streets.set(r.n, { angle, halfW });
+          cell.streets.set(r.n, { dx: (nx - x) / segLen, dz: (nz - z) / segLen });
         }
+      }
+    }
+
+    // Build a fast spatial hash of tall-enough building corners (24m cells) to snap plaques onto real corner facades!
+    interface CornerWallCandidate {
+      vx: number;
+      vz: number;
+      // Adjacent wall A (from corner along edge 1) & wall B (from corner along edge 2)
+      aDirX: number;
+      aDirZ: number;
+      aLen: number;
+      aNormX: number;
+      aNormZ: number;
+      bDirX: number;
+      bDirZ: number;
+      bLen: number;
+      bNormX: number;
+      bNormZ: number;
+    }
+    const cornerGrid = new Map<string, CornerWallCandidate[]>();
+    for (const b of data.buildings) {
+      if (b.h < 4.5 || !b.p || b.p.length < 3) continue;
+      const pts = b.p;
+      const nPts = pts.length;
+      // Compute polygon signed area in (x, z) to know exact outward wall normal
+      let area2 = 0;
+      for (let i = 0; i < nPts; i++) {
+        const [x0, z0] = pts[i];
+        const [x1, z1] = pts[(i + 1) % nPts];
+        area2 += x0 * z1 - x1 * z0;
+      }
+      const outSign = area2 >= 0 ? 1 : -1;
+
+      for (let i = 0; i < nPts; i++) {
+        const [px, pz] = pts[(i - 1 + nPts) % nPts];
+        const [vx, vz] = pts[i];
+        const [nx, nz] = pts[(i + 1) % nPts];
+
+        // Wall A: edge from prev -> corner (dir going away from corner is prev - v)
+        const e1x = vx - px, e1z = vz - pz;
+        const len1 = Math.hypot(e1x, e1z);
+        // Wall B: edge from corner -> next (dir going away from corner is next - v)
+        const e2x = nx - vx, e2z = nz - vz;
+        const len2 = Math.hypot(e2x, e2z);
+        if (len1 < 2.2 || len2 < 2.2) continue;
+
+        // Only true building corners (where the two walls meet at an angle, not collinear mid-wall points!)
+        const dotDir = (e1x * e2x + e1z * e2z) / (len1 * len2);
+        if (Math.abs(dotDir) > 0.82) continue;
+
+        const n1x = (e1z / len1) * outSign;
+        const n1z = (-e1x / len1) * outSign;
+        const n2x = (e2z / len2) * outSign;
+        const n2z = (-e2x / len2) * outSign;
+
+        const cand: CornerWallCandidate = {
+          vx,
+          vz,
+          aDirX: -e1x / len1,
+          aDirZ: -e1z / len1,
+          aLen: len1,
+          aNormX: n1x,
+          aNormZ: n1z,
+          bDirX: e2x / len2,
+          bDirZ: e2z / len2,
+          bLen: len2,
+          bNormX: n2x,
+          bNormZ: n2z,
+        };
+        const gx = Math.floor(vx / 24);
+        const gz = Math.floor(vz / 24);
+        const gKey = `${gx}_${gz}`;
+        let list = cornerGrid.get(gKey);
+        if (!list) {
+          list = [];
+          cornerGrid.set(gKey, list);
+        }
+        list.push(cand);
       }
     }
 
     const placedCorners: [number, number][] = [];
     const plaqueTexCache = new Map<string, THREE.CanvasTexture>();
     const plaqueEdgeMat = new THREE.MeshStandardMaterial({ color: '#0a2e6d', roughness: 0.35, metalness: 0.4 });
-    const postGeo = new THREE.CylinderGeometry(0.055, 0.065, 3.65, 8);
-    postGeo.translate(0, 1.825, 0);
-    const bladeGeo = new THREE.BoxGeometry(1.52, 0.50, 0.045);
+    const plaqueGeo = new THREE.BoxGeometry(1.36, 0.45, 0.04);
 
     const getPlaqueMaterials = (name: string): THREE.Material[] => {
       let tex = plaqueTexCache.get(name);
@@ -1924,54 +2000,76 @@ export class ChunkBuilder {
         ownTextures.push(tex);
       }
       const faceMat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.28, metalness: 0.12 });
-      // BoxGeometry material order: +X, -X, +Y, -Y, +Z (front), -Z (back)
       return [plaqueEdgeMat, plaqueEdgeMat, plaqueEdgeMat, plaqueEdgeMat, faceMat, faceMat];
     };
 
-    const cornerPosts: [number, number, number][] = [];
+    let mountedCorners = 0;
     for (const cell of cellRoads.values()) {
-      if (cell.streets.size < 2 || cornerPosts.length >= 28) continue;
+      if (cell.streets.size < 2 || mountedCorners >= 45) continue;
       const entries = Array.from(cell.streets.entries()).slice(0, 2);
-      const [nameA, infoA] = entries[0];
-      const [nameB, infoB] = entries[1];
+      const [nameA, dirA] = entries[0];
+      const [nameB, dirB] = entries[1];
 
-      // Offset signpost onto the sidewalk corner (never inside the asphalt!)
-      const offsetDist = Math.max(infoA.halfW, infoB.halfW) + 1.15;
-      const bisectAngle = (infoA.angle + infoB.angle) * 0.5 + Math.PI * 0.25;
-      const sx = cell.x + Math.sin(bisectAngle) * offsetDist;
-      const sz = cell.z + Math.cos(bisectAngle) * offsetDist;
+      // Find the nearest real building corner facing this intersection (within 4m..22m)
+      const cxGrid = Math.floor(cell.x / 24);
+      const czGrid = Math.floor(cell.z / 24);
+      let bestCorner: CornerWallCandidate | null = null;
+      let bestDistSq = 22 * 22;
 
-      if (placedCorners.some(([px, pz]) => (px - sx) ** 2 + (pz - sz) ** 2 < 46 * 46)) continue;
-      const sy = elevation.getHeight(sx, sz) + 0.56;
-      if (sy < 0.7) continue;
-
-      placedCorners.push([sx, sz]);
-      cornerPosts.push([sx, sy, sz]);
-
-      // Lower blue plaque blade aligned with street A
-      const bladeA = new THREE.Mesh(bladeGeo, getPlaqueMaterials(nameA));
-      bladeA.position.set(sx, sy + 2.86, sz);
-      bladeA.rotation.y = infoA.angle + Math.PI * 0.5;
-      group.add(bladeA);
-
-      // Upper blue plaque blade aligned with street B
-      const bladeB = new THREE.Mesh(bladeGeo, getPlaqueMaterials(nameB));
-      bladeB.position.set(sx, sy + 3.40, sz);
-      bladeB.rotation.y = infoB.angle + Math.PI * 0.5;
-      group.add(bladeB);
-    }
-
-    if (cornerPosts.length > 0) {
-      const postsInst = new THREE.InstancedMesh(postGeo, mats.lampPole, cornerPosts.length);
-      for (let i = 0; i < cornerPosts.length; i++) {
-        dummy.position.set(cornerPosts[i][0], cornerPosts[i][1], cornerPosts[i][2]);
-        dummy.rotation.set(0, 0, 0);
-        dummy.scale.set(1, 1, 1);
-        dummy.updateMatrix();
-        postsInst.setMatrixAt(i, dummy.matrix);
+      for (let gx = cxGrid - 1; gx <= cxGrid + 1; gx++) {
+        for (let gz = czGrid - 1; gz <= czGrid + 1; gz++) {
+          const list = cornerGrid.get(`${gx}_${gz}`);
+          if (!list) continue;
+          for (const c of list) {
+            const dx = cell.x - c.vx;
+            const dz = cell.z - c.vz;
+            const dSq = dx * dx + dz * dz;
+            if (dSq < 3.5 * 3.5 || dSq >= bestDistSq) continue;
+            // Ensure at least one corner wall actually faces toward the street intersection
+            const invD = 1 / Math.sqrt(dSq);
+            const toIx = dx * invD, toIz = dz * invD;
+            const faceScoreA = c.aNormX * toIx + c.aNormZ * toIz;
+            const faceScoreB = c.bNormX * toIx + c.bNormZ * toIz;
+            if (faceScoreA < 0.1 && faceScoreB < 0.1) continue;
+            bestDistSq = dSq;
+            bestCorner = c;
+          }
+        }
       }
-      postsInst.instanceMatrix.needsUpdate = true;
-      group.add(postsInst);
+
+      if (!bestCorner) continue;
+      if (placedCorners.some(([px, pz]) => (px - bestCorner!.vx) ** 2 + (pz - bestCorner!.vz) ** 2 < 30 * 30)) {
+        continue;
+      }
+
+      const groundY = elevation.getHeight(bestCorner.vx, bestCorner.vz) + 0.50;
+      if (groundY < 0.6) continue;
+      placedCorners.push([bestCorner.vx, bestCorner.vz]);
+      mountedCorners++;
+
+      // Match each corner wall face to the intersecting street that runs most parallel to that facade!
+      const alignWall1ToA = Math.abs(bestCorner.aDirX * dirA.dx + bestCorner.aDirZ * dirA.dz);
+      const alignWall1ToB = Math.abs(bestCorner.aDirX * dirB.dx + bestCorner.aDirZ * dirB.dz);
+      const wall1Name = alignWall1ToA >= alignWall1ToB ? nameA : nameB;
+      const wall2Name = alignWall1ToA >= alignWall1ToB ? nameB : nameA;
+
+      // Mount plaque #1 flush on facade wall A right next to the building corner (~3.65m height)
+      const inset1 = Math.min(1.05, bestCorner.aLen * 0.36);
+      const p1x = bestCorner.vx + bestCorner.aDirX * inset1 + bestCorner.aNormX * 0.06;
+      const p1z = bestCorner.vz + bestCorner.aDirZ * inset1 + bestCorner.aNormZ * 0.06;
+      const plaque1 = new THREE.Mesh(plaqueGeo, getPlaqueMaterials(wall1Name));
+      plaque1.position.set(p1x, groundY + 3.65, p1z);
+      plaque1.rotation.y = Math.atan2(bestCorner.aNormX, bestCorner.aNormZ);
+      group.add(plaque1);
+
+      // Mount plaque #2 flush on facade wall B right next to the building corner (~3.65m height)
+      const inset2 = Math.min(1.05, bestCorner.bLen * 0.36);
+      const p2x = bestCorner.vx + bestCorner.bDirX * inset2 + bestCorner.bNormX * 0.06;
+      const p2z = bestCorner.vz + bestCorner.bDirZ * inset2 + bestCorner.bNormZ * 0.06;
+      const plaque2 = new THREE.Mesh(plaqueGeo, getPlaqueMaterials(wall2Name));
+      plaque2.position.set(p2x, groundY + 3.65, p2z);
+      plaque2.rotation.y = Math.atan2(bestCorner.bNormX, bestCorner.bNormZ);
+      group.add(plaque2);
     }
 
     const placedVenues: [number, number][] = [];
