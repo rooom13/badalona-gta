@@ -195,6 +195,92 @@ function makeSignTexture(
 }
 
 /**
+ * Authentic Ajuntament de Badalona municipal street corner plaque:
+ * Deep royal blue enamel (#0b3d91), crisp white double border, Badalona crest accent,
+ * and bold white uppercase street name (auto-wraps onto 2 lines if long).
+ */
+function makeBadalonaStreetPlaqueTexture(streetName: string): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 176;
+  const ctx = canvas.getContext('2d')!;
+
+  // Deep Badalona municipal blue enamel background
+  ctx.fillStyle = '#0b3d91';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // Subtle top enamel sheen
+  const grad = ctx.createLinearGradient(0, 0, 0, canvas.height);
+  grad.addColorStop(0, 'rgba(255,255,255,0.12)');
+  grad.addColorStop(0.5, 'rgba(255,255,255,0.0)');
+  grad.addColorStop(1, 'rgba(0,0,0,0.18)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // Crisp classic white enamel double border
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(10, 10, canvas.width - 20, canvas.height - 20);
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+  ctx.strokeRect(18, 18, canvas.width - 36, canvas.height - 36);
+
+  // Left heraldic Badalona shield badge (blue wave + Catalan yellow/red bars)
+  const bx = 34, by = 52, bw = 42, bh = 54;
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(bx - 2, by - 2, bw + 4, bh + 4);
+  ctx.fillStyle = '#facc15';
+  ctx.fillRect(bx, by, bw, bh * 0.52);
+  ctx.fillStyle = '#dc2626';
+  for (let s = 0; s < 4; s++) {
+    ctx.fillRect(bx + 4 + s * 10, by, 5, bh * 0.52);
+  }
+  ctx.fillStyle = '#1d4ed8';
+  ctx.fillRect(bx, by + bh * 0.52, bw, bh * 0.48);
+  ctx.fillStyle = '#e0f2fe';
+  ctx.fillRect(bx, by + bh * 0.68, bw, 5);
+  ctx.fillRect(bx, by + bh * 0.84, bw, 5);
+
+  // Header label
+  const textCenterX = 286;
+  ctx.fillStyle = 'rgba(255,255,255,0.85)';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = '700 17px Inter, system-ui, sans-serif';
+  ctx.fillText('BADALONA', textCenterX, 42);
+
+  // Bold white uppercase street name (auto-wraps cleanly onto 2 lines if long)
+  const upper = streetName.toUpperCase();
+  ctx.fillStyle = '#ffffff';
+  const maxW = 385;
+  ctx.font = '900 34px Inter, system-ui, sans-serif';
+  if (ctx.measureText(upper).width <= maxW) {
+    ctx.fillText(upper, textCenterX, 104);
+  } else {
+    const words = upper.split(/\s+/);
+    let line1 = '';
+    let line2 = '';
+    for (const w of words) {
+      const test = line1 ? `${line1} ${w}` : w;
+      if (ctx.measureText(test).width <= maxW || !line1) {
+        line1 = test;
+      } else {
+        line2 = line2 ? `${line2} ${w}` : w;
+      }
+    }
+    ctx.font = '900 28px Inter, system-ui, sans-serif';
+    if (line2.length > 26) line2 = `${line2.slice(0, 25)}…`;
+    ctx.fillText(line1, textCenterX, 86);
+    ctx.fillText(line2, textCenterX, 124);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+/**
  * Builds a single 1km x 1km metropolitan chunk using shared WebGL materials,
  * ICGC 2m LiDAR terrain + ICGC z=16 orthophoto, and mathematically verified outward-facing building geometry.
  */
@@ -1789,25 +1875,103 @@ export class ChunkBuilder {
       }
     }
 
-    // 5. Crisp street name plaques (up to 6 per chunk) & real shop signs (up to 8 per chunk)
-    const seenStreets = new Set<string>();
-    const placedSigns: [number, number][] = [];
-    for (const r of drivableRoads) {
-      if (!r.n || seenStreets.has(r.n)) continue;
-      if (r.t !== 'primary' && r.t !== 'secondary' && r.t !== 'tertiary') continue;
-      const mid = r.p[Math.floor(r.p.length / 2)];
-      if (!mid) continue;
-      const [x, z] = mid;
-      if (placedSigns.some(([px, pz]) => (px - x) ** 2 + (pz - z) ** 2 < 140 * 140)) continue;
-      seenStreets.add(r.n);
-      placedSigns.push([x, z]);
-      const tex = makeSignTexture(r.n, 'BADALONA · BARCELONÈS NORD', '#f8fafc', '#0f172a', '#0284c7');
-      ownTextures.push(tex);
-      const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true }));
-      sp.position.set(x, elevation.getHeight(x, z) + 5.2, z);
-      sp.scale.set(6.2, 1.75, 1);
-      group.add(sp);
-      if (seenStreets.size >= 6) break;
+    // 5. Authentic Badalona Blue-and-White 3D Street Corner Signs at real intersections!
+    // Group named road nodes into 6m intersection cells to detect real street corners where 2+ streets meet
+    const cellRoads = new Map<string, { x: number; z: number; streets: Map<string, { angle: number; halfW: number }> }>();
+    for (const r of data.roads) {
+      if (!r.n || r.tu || r.p.length < 2) continue;
+      if (
+        r.t !== 'primary' &&
+        r.t !== 'secondary' &&
+        r.t !== 'tertiary' &&
+        r.t !== 'residential' &&
+        r.t !== 'unclassified' &&
+        r.t !== 'living_street' &&
+        r.t !== 'pedestrian'
+      ) {
+        continue;
+      }
+      const halfW = r.t === 'primary' ? 5.2 : r.t === 'secondary' ? 4.4 : r.t === 'tertiary' ? 3.8 : 3.2;
+      for (let i = 0; i < r.p.length; i++) {
+        const [x, z] = r.p[i];
+        const j = i < r.p.length - 1 ? i + 1 : i - 1;
+        const [nx, nz] = r.p[j];
+        const angle = Math.atan2(nx - x, nz - z);
+        const key = `${Math.round(x / 6)}_${Math.round(z / 6)}`;
+        let cell = cellRoads.get(key);
+        if (!cell) {
+          cell = { x, z, streets: new Map() };
+          cellRoads.set(key, cell);
+        }
+        if (!cell.streets.has(r.n)) {
+          cell.streets.set(r.n, { angle, halfW });
+        }
+      }
+    }
+
+    const placedCorners: [number, number][] = [];
+    const plaqueTexCache = new Map<string, THREE.CanvasTexture>();
+    const plaqueEdgeMat = new THREE.MeshStandardMaterial({ color: '#0a2e6d', roughness: 0.35, metalness: 0.4 });
+    const postGeo = new THREE.CylinderGeometry(0.055, 0.065, 3.65, 8);
+    postGeo.translate(0, 1.825, 0);
+    const bladeGeo = new THREE.BoxGeometry(1.52, 0.50, 0.045);
+
+    const getPlaqueMaterials = (name: string): THREE.Material[] => {
+      let tex = plaqueTexCache.get(name);
+      if (!tex) {
+        tex = makeBadalonaStreetPlaqueTexture(name);
+        plaqueTexCache.set(name, tex);
+        ownTextures.push(tex);
+      }
+      const faceMat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.28, metalness: 0.12 });
+      // BoxGeometry material order: +X, -X, +Y, -Y, +Z (front), -Z (back)
+      return [plaqueEdgeMat, plaqueEdgeMat, plaqueEdgeMat, plaqueEdgeMat, faceMat, faceMat];
+    };
+
+    const cornerPosts: [number, number, number][] = [];
+    for (const cell of cellRoads.values()) {
+      if (cell.streets.size < 2 || cornerPosts.length >= 28) continue;
+      const entries = Array.from(cell.streets.entries()).slice(0, 2);
+      const [nameA, infoA] = entries[0];
+      const [nameB, infoB] = entries[1];
+
+      // Offset signpost onto the sidewalk corner (never inside the asphalt!)
+      const offsetDist = Math.max(infoA.halfW, infoB.halfW) + 1.15;
+      const bisectAngle = (infoA.angle + infoB.angle) * 0.5 + Math.PI * 0.25;
+      const sx = cell.x + Math.sin(bisectAngle) * offsetDist;
+      const sz = cell.z + Math.cos(bisectAngle) * offsetDist;
+
+      if (placedCorners.some(([px, pz]) => (px - sx) ** 2 + (pz - sz) ** 2 < 46 * 46)) continue;
+      const sy = elevation.getHeight(sx, sz) + 0.56;
+      if (sy < 0.7) continue;
+
+      placedCorners.push([sx, sz]);
+      cornerPosts.push([sx, sy, sz]);
+
+      // Lower blue plaque blade aligned with street A
+      const bladeA = new THREE.Mesh(bladeGeo, getPlaqueMaterials(nameA));
+      bladeA.position.set(sx, sy + 2.86, sz);
+      bladeA.rotation.y = infoA.angle + Math.PI * 0.5;
+      group.add(bladeA);
+
+      // Upper blue plaque blade aligned with street B
+      const bladeB = new THREE.Mesh(bladeGeo, getPlaqueMaterials(nameB));
+      bladeB.position.set(sx, sy + 3.40, sz);
+      bladeB.rotation.y = infoB.angle + Math.PI * 0.5;
+      group.add(bladeB);
+    }
+
+    if (cornerPosts.length > 0) {
+      const postsInst = new THREE.InstancedMesh(postGeo, mats.lampPole, cornerPosts.length);
+      for (let i = 0; i < cornerPosts.length; i++) {
+        dummy.position.set(cornerPosts[i][0], cornerPosts[i][1], cornerPosts[i][2]);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        postsInst.setMatrixAt(i, dummy.matrix);
+      }
+      postsInst.instanceMatrix.needsUpdate = true;
+      group.add(postsInst);
     }
 
     const placedVenues: [number, number][] = [];
