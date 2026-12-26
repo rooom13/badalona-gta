@@ -297,11 +297,13 @@ export class ChunkBuilder {
     const ownTextures: THREE.Texture[] = [];
 
     // 1. Per-chunk 1km x 1km ICGC 2m LiDAR terrain patch + z=16 ICGC Orthophoto
+    // Carves real sunken trenches along underpasses (e.g. Martí Pujol / Rodalies R1) so cars & pedestrians pass UNDER the tracks!
     const { terrainMesh, orthoTex } = this.buildChunkTerrain(
       data.cx,
       data.cz,
       chunkSize,
-      elevation
+      elevation,
+      data.roads
     );
     ownTextures.push(orthoTex);
     group.add(terrainMesh);
@@ -349,7 +351,8 @@ export class ChunkBuilder {
     cx: number,
     cz: number,
     chunkSize: number,
-    elevation: ElevationService
+    elevation: ElevationService,
+    roads: OSMRoad[]
   ) {
     const minX = cx * chunkSize;
     const maxX = minX + chunkSize;
@@ -357,6 +360,44 @@ export class ChunkBuilder {
     const maxZ = minZ + chunkSize;
     const midX = (minX + maxX) * 0.5;
     const midZ = (minZ + maxZ) * 0.5;
+
+    // Precompute underpass corridors in this chunk so the terrain mesh carves open sunken ramps under railways!
+    interface TunnelCarveSeg {
+      ax: number;
+      az: number;
+      bx: number;
+      bz: number;
+      uStart: number;
+      uEnd: number;
+      halfW: number;
+    }
+    const carveSegs: TunnelCarveSeg[] = [];
+    for (const r of roads) {
+      if (r.tu !== 1 || r.p.length < 2) continue;
+      let totalLen = 0;
+      for (let i = 0; i < r.p.length - 1; i++) {
+        totalLen += Math.hypot(r.p[i + 1][0] - r.p[i][0], r.p[i + 1][1] - r.p[i][1]);
+      }
+      if (totalLen < 6) continue;
+      const halfW = DRIVABLE_TYPES.has(r.t) ? 5.0 : 3.2;
+      let acc = 0;
+      for (let i = 0; i < r.p.length - 1; i++) {
+        const [ax, az] = r.p[i];
+        const [bx, bz] = r.p[i + 1];
+        const segLen = Math.hypot(bx - ax, bz - az);
+        if (segLen < 0.2) continue;
+        carveSegs.push({
+          ax,
+          az,
+          bx,
+          bz,
+          uStart: acc / totalLen,
+          uEnd: (acc + segLen) / totalLen,
+          halfW,
+        });
+        acc += segLen;
+      }
+    }
 
     // High-resolution 96x96 (~10.4m vertex spacing) terrain patch to capture sharp ravines, hills & Besòs banks!
     const segs = 96;
@@ -367,8 +408,39 @@ export class ChunkBuilder {
     for (let i = 0; i < pos.count; i++) {
       const wx = pos.getX(i) + midX;
       const wz = pos.getZ(i) + midZ;
-      const h = elevation.getHeight(wx, wz);
-      pos.setY(i, h <= 0.08 ? -0.9 : h);
+      let h = elevation.getHeight(wx, wz);
+      if (h <= 0.08) {
+        pos.setY(i, -0.9);
+        continue;
+      }
+      if (carveSegs.length > 0) {
+        let maxCarve = 0;
+        for (let c = 0; c < carveSegs.length; c++) {
+          const s = carveSegs[c];
+          const minSx = (s.ax < s.bx ? s.ax : s.bx) - 18;
+          const maxSx = (s.ax > s.bx ? s.ax : s.bx) + 18;
+          if (wx < minSx || wx > maxSx) continue;
+          const minSz = (s.az < s.bz ? s.az : s.bz) - 18;
+          const maxSz = (s.az > s.bz ? s.az : s.bz) + 18;
+          if (wz < minSz || wz > maxSz) continue;
+
+          const abx = s.bx - s.ax, abz = s.bz - s.az;
+          const lenSq = abx * abx + abz * abz;
+          let t = lenSq > 1e-4 ? ((wx - s.ax) * abx + (wz - s.az) * abz) / lenSq : 0;
+          t = t < 0 ? 0 : t > 1 ? 1 : t;
+          const dist = Math.hypot(wx - (s.ax + t * abx), wz - (s.az + t * abz));
+          const outerR = s.halfW + 11.5;
+          if (dist < outerR) {
+            const u = s.uStart + t * (s.uEnd - s.uStart);
+            const depth = 4.6 * Math.sin(Math.min(1, Math.max(0, u)) * Math.PI);
+            const latFalloff = dist <= s.halfW + 2.5 ? 1.0 : Math.max(0, 1 - (dist - (s.halfW + 2.5)) / 9.0);
+            const carve = depth * latFalloff;
+            if (carve > maxCarve) maxCarve = carve;
+          }
+        }
+        h -= maxCarve;
+      }
+      pos.setY(i, h);
     }
     geo.computeVertexNormals();
 
@@ -880,16 +952,18 @@ export class ChunkBuilder {
         road.t === 'pedestrian' || road.t === 'footway' || road.t === 'steps';
       const isCycleway = road.t === 'cycleway';
 
-      // True UNDERGROUND drivable tunnels (dips smoothly -4.2m below surface with lit gallery, never blocking surface street!)
+      // True UNDERGROUND drivable & walkable underpasses (e.g. Martí Pujol under Rodalies R1 tracks!)
+      // Terrain is carved open along the corridor; retaining walls & ceiling stay STRICTLY below surface level!
       if (isTunnel) {
-        if (isCarRoad && road.p.length >= 2) {
+        if ((isCarRoad || isPedestrian || isCycleway) && road.p.length >= 2) {
           let totalLen = 0;
           for (let i = 0; i < road.p.length - 1; i++) {
             totalLen += Math.hypot(road.p[i + 1][0] - road.p[i][0], road.p[i + 1][1] - road.p[i][1]);
           }
-          if (totalLen >= 10) {
+          if (totalLen >= 6) {
             const halfW = width * 0.5;
-            const tunH = 3.8;
+            const tunH = 3.6;
+            const floorBuf = isCarRoad ? tunnelFloorBuf : isCycleway ? cycleBuf : panotBuf;
             let acc = 0;
             for (let i = 0; i < road.p.length - 1; i++) {
               const [ax, az] = road.p[i];
@@ -899,35 +973,48 @@ export class ChunkBuilder {
               if (segLen < 0.2) continue;
               const nxU = -dz / segLen, nzU = dx / segLen;
               const px = nxU * halfW, pz = nzU * halfW;
-              const steps = Math.max(1, Math.ceil(segLen / 6));
+              const steps = Math.max(2, Math.ceil(segLen / 4));
               for (let s = 0; s < steps; s++) {
                 const t0 = s / steps, t1 = (s + 1) / steps;
                 const u0 = (acc + segLen * t0) / totalLen;
                 const u1 = (acc + segLen * t1) / totalLen;
-                // Smooth underground dip: 0m at portals -> -4.2m underground through the middle!
+                // Smooth underground dip: 0m at portals -> -4.2m underground right under the railway tracks!
                 const dip0 = -4.2 * Math.sin(Math.min(1, Math.max(0, u0)) * Math.PI);
                 const dip1 = -4.2 * Math.sin(Math.min(1, Math.max(0, u1)) * Math.PI);
                 const x0 = ax + dx * t0, z0 = az + dz * t0;
                 const x1 = ax + dx * t1, z1 = az + dz * t1;
-                const y0 = elevation.getHeight(x0, z0) + 0.48 + dip0;
-                const y1 = elevation.getHeight(x1, z1) + 0.48 + dip1;
+                const surf0 = elevation.getHeight(x0, z0) + 0.46;
+                const surf1 = elevation.getHeight(x1, z1) + 0.46;
+                const y0 = surf0 + dip0;
+                const y1 = surf1 + dip1;
                 const l0x = x0 + px, l0z = z0 + pz, r0x = x0 - px, r0z = z0 - pz;
                 const l1x = x1 + px, l1z = z1 + pz, r1x = x1 - px, r1z = z1 - pz;
 
-                // Drivable underground asphalt floor (+Y upward)
-                pushQuad(tunnelFloorBuf, r0x, y0, r0z, l0x, y0, l0z, l1x, y1, l1z, r1x, y1, r1z, 0, 1, 0, 0, u0 * 4, 1, u1 * 4);
-                // Inner underground tunnel walls & ceiling (strictly below surface when dip < -3.6m!)
-                if (dip0 < -1.2 && dip1 < -1.2) {
-                  pushQuad(structureBuf, l1x, y1, l1z, l0x, y0, l0z, l0x, y0 + tunH, l0z, l1x, y1 + tunH, l1z, -nxU, 0, -nzU, 0, 0, 1, 1);
-                  pushQuad(structureBuf, r0x, y0, r0z, r1x, y1, r1z, r1x, y1 + tunH, r1z, r0x, y0 + tunH, r0z, nxU, 0, nzU, 0, 0, 1, 1);
-                  pushQuad(structureBuf, r0x, y0 + tunH, r0z, l0x, y0 + tunH, l0z, l1x, y1 + tunH, l1z, r1x, y1 + tunH, r1z, 0, -1, 0, 0, 0, 1, 1);
+                // Drivable/walkable sunken floor (+Y upward)
+                pushQuad(floorBuf, r0x, y0, r0z, l0x, y0, l0z, l1x, y1, l1z, r1x, y1, r1z, 0, 1, 0, 0, u0 * 4, 1, u1 * 4);
+
+                // Retaining walls strictly capped AT OR BELOW surface height (NEVER poking out as grey walls!)
+                if (dip0 < -0.25 || dip1 < -0.25) {
+                  const top0 = Math.min(y0 + tunH, surf0 - 0.05);
+                  const top1 = Math.min(y1 + tunH, surf1 - 0.05);
+                  if (top0 > y0 + 0.15 && top1 > y1 + 0.15) {
+                    pushQuad(structureBuf, l1x, y1, l1z, l0x, y0, l0z, l0x, top0, l0z, l1x, top1, l1z, -nxU, 0, -nzU, 0, 0, 1, 1);
+                    pushQuad(structureBuf, r0x, y0, r0z, r1x, y1, r1z, r1x, top1, r1z, r0x, top0, r0z, nxU, 0, nzU, 0, 0, 1, 1);
+                  }
+                }
+
+                // Concrete underpass ceiling + LED lighting strip ONLY deep under the tracks (strictly below surface!)
+                if (dip0 < -2.4 && dip1 < -2.4) {
+                  const ceil0 = Math.min(y0 + tunH, surf0 - 0.08);
+                  const ceil1 = Math.min(y1 + tunH, surf1 - 0.08);
+                  pushQuad(structureBuf, r0x, ceil0, r0z, l0x, ceil0, l0z, l1x, ceil1, l1z, r1x, ceil1, r1z, 0, -1, 0, 0, 0, 1, 1);
                   // Glowing LED strip along underground ceiling
                   pushQuad(
                     tunnelLightBuf,
-                    x0 - nxU * 0.35, y0 + tunH - 0.08, z0 - nzU * 0.35,
-                    x0 + nxU * 0.35, y0 + tunH - 0.08, z0 + nzU * 0.35,
-                    x1 + nxU * 0.35, y1 + tunH - 0.08, z1 + nzU * 0.35,
-                    x1 - nxU * 0.35, y1 + tunH - 0.08, z1 - nzU * 0.35,
+                    x0 - nxU * 0.35, ceil0 - 0.08, z0 - nzU * 0.35,
+                    x0 + nxU * 0.35, ceil0 - 0.08, z0 + nzU * 0.35,
+                    x1 + nxU * 0.35, ceil1 - 0.08, z1 + nzU * 0.35,
+                    x1 - nxU * 0.35, ceil1 - 0.08, z1 - nzU * 0.35,
                     0, -1, 0, 0, 0, 1, 1
                   );
                 }

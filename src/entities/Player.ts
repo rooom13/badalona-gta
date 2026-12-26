@@ -44,32 +44,37 @@ export class Player {
   }
 
   /**
-   * Anatomically proportioned 1.75m, 65kg lean adult humanoid:
-   * - Total height: 1.75m (sole y=0.00 -> hair crown y=1.75)
-   * - Shoulder span: ~0.42m, waist ~0.29m, hip pivot y=0.88m
+   * 60-year-old Badalona "boomer" pedestrian:
+   * - Wider build with classic dad belly ("barriga")
+   * - White button-down shirt with collar, buttons & chest pocket
+   * - Classic blue jeans (vaqueros), brown belt & brown leather shoes
+   * - Salt-and-pepper side/back hair fringe with prominent bald crown ("coronilla")!
    */
   private buildCharacter() {
-    const skinMat = new THREE.MeshStandardMaterial({ color: '#e5b898', roughness: 0.68 });
-    const jacketMat = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.65 });
-    const shirtMat = new THREE.MeshStandardMaterial({ color: '#f59e0b', roughness: 0.7 });
-    const jeansMat = new THREE.MeshStandardMaterial({ color: '#1e40af', roughness: 0.85 });
-    const beltMat = new THREE.MeshStandardMaterial({ color: '#292524', roughness: 0.6 });
-    const shoeMat = new THREE.MeshStandardMaterial({ color: '#f1f5f9', roughness: 0.55 });
-    const soleMat = new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.9 });
-    const hairMat = new THREE.MeshStandardMaterial({ color: '#1f1611', roughness: 0.88 });
+    const skinMat = new THREE.MeshStandardMaterial({ color: '#e5b898', roughness: 0.62 });
+    const shinySkinMat = new THREE.MeshStandardMaterial({ color: '#e8bc9c', roughness: 0.34, metalness: 0.05 });
+    const whiteShirtMat = new THREE.MeshStandardMaterial({ color: '#f1f5f9', roughness: 0.72 });
+    const collarMat = new THREE.MeshStandardMaterial({ color: '#e2e8f0', roughness: 0.7 });
+    const jeansMat = new THREE.MeshStandardMaterial({ color: '#244c8a', roughness: 0.86 });
+    const beltMat = new THREE.MeshStandardMaterial({ color: '#4a2810', roughness: 0.55 });
+    const buckleMat = new THREE.MeshStandardMaterial({ color: '#d4af37', roughness: 0.25, metalness: 0.85 });
+    const shoeMat = new THREE.MeshStandardMaterial({ color: '#6b3a1e', roughness: 0.42, metalness: 0.08 });
+    const soleMat = new THREE.MeshStandardMaterial({ color: '#2b1608', roughness: 0.88 });
+    const grayHairMat = new THREE.MeshStandardMaterial({ color: '#9ca3af', roughness: 0.85 });
+    const buttonMat = new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.5 });
 
-    // === ARTICULATED LEGS WITH KNEES (hip y=0.88 -> knee y=0.48 -> ankle y=0.08 -> sneaker sole y=0.00) ===
-    const thighGeo = new THREE.CylinderGeometry(0.068, 0.056, 0.40, 10);
+    // === ARTICULATED LEGS WITH KNEES (wider classic blue jeans + brown leather shoes) ===
+    const thighGeo = new THREE.CylinderGeometry(0.084, 0.070, 0.40, 10);
     thighGeo.translate(0, -0.20, 0);
-    const kneeJointGeo = new THREE.SphereGeometry(0.056, 10, 8);
-    const shinGeo = new THREE.CylinderGeometry(0.054, 0.044, 0.40, 10);
+    const kneeJointGeo = new THREE.SphereGeometry(0.070, 10, 8);
+    const shinGeo = new THREE.CylinderGeometry(0.068, 0.058, 0.40, 10);
     shinGeo.translate(0, -0.20, 0);
-    const shoeGeo = new THREE.BoxGeometry(0.092, 0.075, 0.255);
-    const soleGeo = new THREE.BoxGeometry(0.096, 0.022, 0.265);
+    const shoeGeo = new THREE.BoxGeometry(0.105, 0.078, 0.265);
+    const soleGeo = new THREE.BoxGeometry(0.110, 0.022, 0.275);
 
     for (const [legGroup, kneeGroup, sx] of [
-      [this.leftLeg, this.leftKnee, -0.092],
-      [this.rightLeg, this.rightKnee, 0.092],
+      [this.leftLeg, this.leftKnee, -0.108],
+      [this.rightLeg, this.rightKnee, 0.108],
     ] as [THREE.Group, THREE.Group, number][]) {
       legGroup.position.set(sx, 0.88, 0);
       const thigh = new THREE.Mesh(thighGeo, jeansMat);
@@ -89,60 +94,99 @@ export class Player {
       legGroup.add(thigh, kneeGroup);
     }
 
-    // === TORSO (lean 65kg build: 0.34m chest -> 0.28m waist, y=0.88..1.44m) ===
-    const pelvis = new THREE.Mesh(new THREE.BoxGeometry(0.29, 0.13, 0.18), jeansMat);
+    // === WIDER TORSO + DAD BELLY ("barriga") + WHITE OLD-SCHOOL BUTTON-DOWN SHIRT ===
+    const pelvis = new THREE.Mesh(new THREE.BoxGeometry(0.37, 0.14, 0.24), jeansMat);
     pelvis.position.set(0, 0.90, 0);
     pelvis.castShadow = true;
 
-    const belt = new THREE.Mesh(new THREE.BoxGeometry(0.30, 0.04, 0.19), beltMat);
-    belt.position.set(0, 0.96, 0);
+    const belt = new THREE.Mesh(new THREE.BoxGeometry(0.385, 0.042, 0.255), beltMat);
+    belt.position.set(0, 0.96, -0.01);
+    const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.048, 0.025), buckleMat);
+    buckle.position.set(0, 0.96, -0.135);
 
-    // Tapered athletic jacket torso
-    const upperTorsoGeo = new THREE.CylinderGeometry(0.175, 0.145, 0.48, 12);
-    upperTorsoGeo.scale(1.0, 1.0, 0.62);
-    const torso = new THREE.Mesh(upperTorsoGeo, jacketMat);
-    torso.position.set(0, 1.20, 0);
+    // Broader upper torso in classic white shirt
+    const upperTorsoGeo = new THREE.CylinderGeometry(0.215, 0.205, 0.49, 14);
+    upperTorsoGeo.scale(1.04, 1.0, 0.72);
+    const torso = new THREE.Mesh(upperTorsoGeo, whiteShirtMat);
+    torso.position.set(0, 1.205, 0);
     torso.castShadow = true;
 
-    const innerShirt = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.44, 0.205), shirtMat);
-    innerShirt.position.set(0, 1.19, -0.015);
+    // Prominent rounded dad belly protruding cleanly in front above the belt!
+    const bellyGeo = new THREE.SphereGeometry(0.185, 14, 12);
+    bellyGeo.scale(1.12, 0.88, 0.86);
+    const belly = new THREE.Mesh(bellyGeo, whiteShirtMat);
+    belly.position.set(0, 1.07, -0.075);
+    belly.castShadow = true;
 
-    // Neck (y=1.44..1.52m)
-    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.056, 0.09, 10), skinMat);
-    neck.position.set(0, 1.475, 0);
+    // Classic shirt collar, front button placket & left chest pocket
+    const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.088, 0.108, 0.06, 12), collarMat);
+    collar.position.set(0, 1.445, 0);
+    const pocket = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.082, 0.014), collarMat);
+    pocket.position.set(-0.085, 1.27, -0.155);
+    const buttonsGroup = new THREE.Group();
+    for (let bi = 0; bi < 4; bi++) {
+      const btn = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.01, 6), buttonMat);
+      btn.rotation.x = Math.PI / 2;
+      btn.position.set(0, 1.36 - bi * 0.085, -0.158 - (bi >= 2 ? 0.022 : 0));
+      buttonsGroup.add(btn);
+    }
 
-    // Head (ovoid 0.22m tall, eye level ~1.63m, crown + hair = 1.75m exact!)
-    const headGeo = new THREE.SphereGeometry(0.105, 14, 12);
-    headGeo.scale(0.76, 1.05, 0.90);
-    const head = new THREE.Mesh(headGeo, skinMat);
-    head.position.set(0, 1.62, -0.005);
+    // Neck (slightly thicker)
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.062, 0.072, 0.09, 10), skinMat);
+    neck.position.set(0, 1.48, 0);
+
+    // Head + PROMINENT BALD CROWN ("coronilla") with salt-and-pepper side/back hair fringe!
+    const headGeo = new THREE.SphereGeometry(0.112, 16, 14);
+    headGeo.scale(0.84, 1.04, 0.94);
+    const head = new THREE.Mesh(headGeo, shinySkinMat);
+    head.position.set(0, 1.625, -0.005);
     head.castShadow = true;
 
-    const hairGeo = new THREE.SphereGeometry(0.11, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.58);
-    hairGeo.scale(0.78, 1.02, 0.93);
-    const hair = new THREE.Mesh(hairGeo, hairMat);
-    hair.position.set(0, 1.638, 0.005);
+    // Horseshoe gray hair ring wrapping around the sides & back, leaving the top-back CROWN visibly bald!
+    const hairFringeGroup = new THREE.Group();
+    hairFringeGroup.position.set(0, 1.625, -0.005);
+    // Back/sides lower band (torus arc around the sides and back of the skull)
+    const sideFringeGeo = new THREE.TorusGeometry(0.092, 0.026, 8, 18, Math.PI * 1.32);
+    const sideFringe = new THREE.Mesh(sideFringeGeo, grayHairMat);
+    sideFringe.rotation.x = Math.PI / 2;
+    sideFringe.rotation.z = -Math.PI * 0.16; // open at the forehead, wrapping left -> back -> right
+    sideFringe.position.set(0, 0.005, 0.008);
+    hairFringeGroup.add(sideFringe);
 
-    // === ARTICULATED ARMS WITH ELBOWS (shoulder y=1.40 -> elbow y=1.13 -> forearm -> hand) ===
-    const upperArmGeo = new THREE.CylinderGeometry(0.048, 0.041, 0.27, 10);
+    // Lower nape hair at the back of the head (clearly BELOW the shiny bald coronilla!)
+    const backHairGeo = new THREE.SphereGeometry(0.106, 12, 8, 0, Math.PI * 2, Math.PI * 0.48, Math.PI * 0.34);
+    backHairGeo.scale(0.86, 0.96, 0.95);
+    const backHair = new THREE.Mesh(backHairGeo, grayHairMat);
+    backHair.position.set(0, -0.008, 0.012);
+    hairFringeGroup.add(backHair);
+
+    // Slight front thin hair tuft & gray mustache
+    const frontTuft = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.022, 0.032), grayHairMat);
+    frontTuft.position.set(0, 0.082, -0.072);
+    const mustache = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.016, 0.018), grayHairMat);
+    mustache.position.set(0, -0.035, -0.104);
+    hairFringeGroup.add(frontTuft, mustache);
+
+    // === ARTICULATED ARMS WITH ELBOWS (white shirt sleeves + skin forearms/hands) ===
+    const upperArmGeo = new THREE.CylinderGeometry(0.056, 0.049, 0.27, 10);
     upperArmGeo.translate(0, -0.135, 0);
-    const elbowJointGeo = new THREE.SphereGeometry(0.041, 10, 8);
-    const forearmGeo = new THREE.CylinderGeometry(0.039, 0.032, 0.27, 10);
+    const elbowJointGeo = new THREE.SphereGeometry(0.048, 10, 8);
+    const forearmGeo = new THREE.CylinderGeometry(0.044, 0.036, 0.27, 10);
     forearmGeo.translate(0, -0.135, 0);
-    const handGeo = new THREE.SphereGeometry(0.038, 8, 8);
+    const handGeo = new THREE.SphereGeometry(0.041, 8, 8);
     handGeo.scale(0.85, 1.15, 0.7);
 
     for (const [armGroup, elbowGroup, sx] of [
-      [this.leftArm, this.leftElbow, -0.205],
-      [this.rightArm, this.rightElbow, 0.205],
+      [this.leftArm, this.leftElbow, -0.245],
+      [this.rightArm, this.rightElbow, 0.245],
     ] as [THREE.Group, THREE.Group, number][]) {
       armGroup.position.set(sx, 1.40, 0);
-      const upperArm = new THREE.Mesh(upperArmGeo, jacketMat);
+      const upperArm = new THREE.Mesh(upperArmGeo, whiteShirtMat);
       upperArm.castShadow = true;
 
       elbowGroup.position.set(0, -0.27, 0);
-      const elbowJoint = new THREE.Mesh(elbowJointGeo, jacketMat);
-      const forearm = new THREE.Mesh(forearmGeo, jacketMat);
+      const elbowJoint = new THREE.Mesh(elbowJointGeo, whiteShirtMat);
+      const forearm = new THREE.Mesh(forearmGeo, whiteShirtMat);
       forearm.castShadow = true;
       const hand = new THREE.Mesh(handGeo, skinMat);
       hand.position.set(0, -0.295, 0);
@@ -151,7 +195,21 @@ export class Player {
       armGroup.add(upperArm, elbowGroup);
     }
 
-    this.torsoGroup.add(pelvis, belt, torso, innerShirt, neck, head, hair, this.leftArm, this.rightArm);
+    this.torsoGroup.add(
+      pelvis,
+      belt,
+      buckle,
+      torso,
+      belly,
+      collar,
+      pocket,
+      buttonsGroup,
+      neck,
+      head,
+      hairFringeGroup,
+      this.leftArm,
+      this.rightArm
+    );
     this.root.add(this.leftLeg, this.rightLeg, this.torsoGroup);
     // Compact visual scale (~1.42m) so the pedestrian looks naturally proportioned next to the GT supercar & storefronts
     this.root.scale.set(0.88, 0.81, 0.88);

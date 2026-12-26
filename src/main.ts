@@ -1217,8 +1217,13 @@ class BadalonaGame {
         target.z + Math.cos(yaw) * horiz
       );
 
-      const groundAtCam = this.elevation.getHeight(desiredPos.x, desiredPos.z) + 1.1;
-      if (desiredPos.y < groundAtCam) desiredPos.y = groundAtCam;
+      // Only clamp camera above terrain when on the surface (NOT when driving down inside an underpass!)
+      const targetGround = this.elevation.getHeight(target.x, target.z);
+      const isUnderground = target.y < targetGround - 0.8;
+      const minCamY = isUnderground
+        ? target.y + 0.85
+        : this.elevation.getHeight(desiredPos.x, desiredPos.z) + 1.1;
+      if (desiredPos.y < minCamY) desiredPos.y = minCamY;
 
       desiredLook.set(
         target.x - Math.sin(heading) * (this.inVehicle ? 3.5 : 1.2),
