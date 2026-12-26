@@ -21,6 +21,13 @@ import { MobileControls } from './ui/MobileControls';
 // 10 verified metropolitan landmarks across Badalona, Santa Coloma, Sant Adrià & Montgat
 // (Origin: 41.44425, 2.23350 — exact user bbox 41.4139..41.4746, 2.1873..2.2797)
 const TELEPORT_SPOTS: Record<string, TeleportLocation> = {
+  marti_pujol_dalt: {
+    id: 'marti_pujol_dalt',
+    label: "Av. d'en Martí Pujol (Dalt · Bajada al mar)",
+    x: 296.7,
+    z: -2176.2,
+    heading: -2.558,
+  },
   badalona_centre: {
     id: 'badalona_centre',
     label: 'Badalona Centre · Plaça de la Vila / Rambla',
@@ -332,8 +339,8 @@ class BadalonaGame {
       this.google3D = new Google3DTilesLayer(manifest.origin);
       this.scene.add(this.google3D.group);
 
-      const spawn = TELEPORT_SPOTS.badalona_centre;
-      this.updateProgress(72, 'Cargando sectores iniciales de Badalona Centre y fachadas 3D...');
+      const spawn = TELEPORT_SPOTS.marti_pujol_dalt;
+      this.updateProgress(72, "Cargando Av. d'en Martí Pujol y fachadas 3D...");
       await this.chunks.preloadAround(spawn.x, spawn.z);
 
       this.updateProgress(90, 'Desplegando vehículos, tráfico y modo GTA...');
@@ -370,7 +377,13 @@ class BadalonaGame {
           bestD = d;
           bestX = mx;
           bestZ = mz;
-          bestH = Math.atan2(-(bx - ax), -(bz - az));
+          let segH = Math.atan2(-(bx - ax), -(bz - az));
+          // Keep the road direction aligned with the requested heading (never flip 180 deg uphill!)
+          let diff = segH - fallbackHeading;
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          if (Math.abs(diff) > Math.PI * 0.5) segH += Math.PI;
+          bestH = segH;
         }
       }
     }
@@ -378,7 +391,7 @@ class BadalonaGame {
   }
 
   private spawnEntities() {
-    const startSpot = TELEPORT_SPOTS.badalona_centre;
+    const startSpot = TELEPORT_SPOTS.marti_pujol_dalt;
     const snapped = this.snapToNearestRoad(startSpot.x, startSpot.z, startSpot.heading);
 
     const supercar = new Vehicle('supercar', '#dc2626');
