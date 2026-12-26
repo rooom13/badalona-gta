@@ -406,6 +406,58 @@ export class SoundEngine {
     }
   }
 
+  /**
+   * Punchy hollow container bash + tumbling clatter ("golpe de contenedor") clearly audible over the engine!
+   */
+  public playContainerCrash(intensity: number) {
+    if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
+    const clamped = Math.min(1.35, Math.max(0.12, intensity));
+    const now = this.ctx.currentTime;
+
+    // 1. Heavy hollow plastic/metal BOOM
+    const thump = this.ctx.createOscillator();
+    thump.type = 'triangle';
+    thump.frequency.setValueAtTime(165 + clamped * 60, now);
+    thump.frequency.exponentialRampToValueAtTime(34, now + 0.22);
+    const tg = this.ctx.createGain();
+    tg.gain.setValueAtTime(0.85 * clamped, now);
+    tg.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
+    thump.connect(tg);
+    tg.connect(this.masterGain);
+    thump.start(now);
+    thump.stop(now + 0.26);
+
+    // 2. Loud hollow shell slap + metallic rattle clatter
+    const hitBang = (delay: number, gain: number, freq: number, dur: number) => {
+      if (!this.ctx || !this.masterGain) return;
+      const t0 = now + delay;
+      const len = Math.floor(this.ctx.sampleRate * dur);
+      const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+      const d = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) {
+        d[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.28));
+      }
+      const src = this.ctx.createBufferSource();
+      src.buffer = buf;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = freq;
+      bp.Q.value = 1.8;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(gain * clamped, t0);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(this.masterGain);
+      src.start(t0);
+    };
+
+    hitBang(0, 0.9, 520, 0.24);
+    hitBang(0.02, 0.65, 1650, 0.18);
+    // Secondary clatter as the container bounces/tumbles on the asphalt
+    hitBang(0.14, 0.42, 780, 0.16);
+  }
+
   private playRocketIgnition() {
     if (!this.ctx || !this.masterGain || this.muted) return;
     const now = this.ctx.currentTime;

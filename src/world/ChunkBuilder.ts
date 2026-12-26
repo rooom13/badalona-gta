@@ -17,6 +17,25 @@ export interface RoadSegment {
   length: number;
 }
 
+export interface DynamicContainer {
+  mesh: THREE.InstancedMesh;
+  index: number;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  rotX: number;
+  rotY: number;
+  rotZ: number;
+  angX: number;
+  angY: number;
+  angZ: number;
+  awake: boolean;
+  hitCooldown: number;
+}
+
 export interface BuiltChunk {
   key: string;
   cx: number;
@@ -26,6 +45,7 @@ export interface BuiltChunk {
   drivableRoads: OSMRoad[];
   namedSegments: RoadSegment[];
   drivableSurfaces: THREE.Mesh[]; // 3D bridge decks & underground tunnel floors for multi-layer wheel raycast!
+  dynamicContainers: DynamicContainer[];
 }
 
 const ROAD_WIDTHS: Record<string, number> = {
@@ -316,7 +336,7 @@ export class ChunkBuilder {
     this.buildBuildings(data, key, elevation, collider, mats, group);
 
     // 4. Streets, Sidewalks, Curbs, Crosswalks, Bollards, Drivable 3D Bridges & Underground Tunnels
-    const { drivableRoads, namedSegments, drivableSurfaces } = this.buildRoads(
+    const { drivableRoads, namedSegments, drivableSurfaces, dynamicContainers } = this.buildRoads(
       data,
       elevation,
       mats,
@@ -344,6 +364,7 @@ export class ChunkBuilder {
       drivableRoads,
       namedSegments,
       drivableSurfaces,
+      dynamicContainers,
     };
   }
 
@@ -866,6 +887,7 @@ export class ChunkBuilder {
     const drivableRoads: OSMRoad[] = [];
     const namedSegments: RoadSegment[] = [];
     const drivableSurfaces: THREE.Mesh[] = [];
+    const dynamicContainers: DynamicContainer[] = [];
     const pillarPositions: { x: number; y: number; z: number; h: number }[] = [];
     const bollardPositions: [number, number, number][] = [];
     const benchTransforms: [number, number, number, number][] = [];
@@ -1468,10 +1490,9 @@ export class ChunkBuilder {
       group.add(bins, posts);
     }
 
-    // Instanced 4-Color Catalan Recycling Containers (Contenedores: Amarillo, Azul, Verde, Gris)
+    // Instanced 4-Color Catalan Recycling Containers (Contenedores: Amarillo, Azul, Verde, Gris) — physically knockable!
     if (containerBays.length > 0) {
       const cGeo = new THREE.BoxGeometry(1.15, 1.45, 1.05);
-      cGeo.translate(0, 0.725, 0);
       const binMats = [mats.binYellow, mats.binBlue, mats.binGreen, mats.binGrey];
       const dummy = new THREE.Object3D();
       for (let mIdx = 0; mIdx < 4; mIdx++) {
@@ -1482,11 +1503,32 @@ export class ChunkBuilder {
           const along = (mIdx - 1.5) * 1.35;
           const fx = -Math.sin(h);
           const fz = -Math.cos(h);
-          dummy.position.set(x + fx * along, y, z + fz * along);
+          const cx = x + fx * along;
+          const cy = y + 0.725;
+          const cz = z + fz * along;
+          dummy.position.set(cx, cy, cz);
           dummy.rotation.set(0, h, 0);
           dummy.scale.set(1, 1, 1);
           dummy.updateMatrix();
           inst.setMatrixAt(i, dummy.matrix);
+          dynamicContainers.push({
+            mesh: inst,
+            index: i,
+            x: cx,
+            y: cy,
+            z: cz,
+            vx: 0,
+            vy: 0,
+            vz: 0,
+            rotX: 0,
+            rotY: h,
+            rotZ: 0,
+            angX: 0,
+            angY: 0,
+            angZ: 0,
+            awake: false,
+            hitCooldown: 0,
+          });
         }
         inst.instanceMatrix.needsUpdate = true;
         group.add(inst);
@@ -1588,7 +1630,7 @@ export class ChunkBuilder {
       group.add(gantry);
     }
 
-    return { drivableRoads, namedSegments, drivableSurfaces };
+    return { drivableRoads, namedSegments, drivableSurfaces, dynamicContainers };
   }
 
   private static buildRailways(

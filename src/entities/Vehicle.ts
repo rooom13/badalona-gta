@@ -54,6 +54,7 @@ export class Vehicle {
   private overrunCooldown = 0;
   private wasThrottling = false;
   private crashCooldown = 0;
+  private brakeRamp = 0;
 
   // Realistic European street-car 6-speed gear limits (m/s at redline):
   // 1st: 34 km/h, 2nd: 68 km/h, 3rd: 112 km/h, 4th: 160 km/h, 5th: 220 km/h, 6th: 305 km/h
@@ -111,21 +112,21 @@ export class Vehicle {
       this.name = 'Badalona GT Supercar';
       this.maxSpeed = 62.0; // ~223 km/h top speed!
       this.accel = 25.5;
-      this.brakeForce = 46.0;
+      this.brakeForce = 14.5; // Realistic ~1.45G carbon-ceramic braking (~27m from 100 km/h in Sport, ~35m in Normal)
       this.baseGrip = 18.5; // Razor-sharp planted cornering grip!
       this.rollStiffness = 42;
     } else if (preset === 'taxi') {
       this.name = 'Taxi Badalona (AMB)';
       this.maxSpeed = 46.5; // ~167 km/h
       this.accel = 16.5;
-      this.brakeForce = 35.0;
+      this.brakeForce = 10.5;
       this.baseGrip = 14.5;
       this.rollStiffness = 30;
     } else {
       this.name = 'SUV Mediterrani 4x4';
       this.maxSpeed = 43.5; // ~156 km/h
       this.accel = 15.0;
-      this.brakeForce = 33.0;
+      this.brakeForce = 9.8;
       this.baseGrip = 13.5;
       this.rollStiffness = 24;
     }
@@ -806,6 +807,39 @@ export class Vehicle {
   }
 
   /**
+   * Speed-proportional obstacle impact:
+   * - Slow speed (strength < 0.2): gentle bump & minor slowdown (~8-15%)
+   * - High speed (strength >= 0.8..1.5): violent accident! Heavy slowdown (45-65%),
+   *   hard nose-dive, off-center spin-out kick & chassis roll destabilization.
+   */
+  public applyObstacleImpact(strength: number, hitPos: THREE.Vector3) {
+    const s = Math.min(1.5, Math.max(0.05, strength));
+    // Slow = ~0.90 retained speed; fast accident = ~0.38..0.55 retained speed!
+    const slowFactor = THREE.MathUtils.clamp(0.92 - s * 0.38, 0.36, 0.92);
+    this.velX *= slowFactor;
+    this.velZ *= slowFactor;
+    const fx = -Math.sin(this.heading);
+    const fz = -Math.cos(this.heading);
+    const rx = Math.cos(this.heading);
+    const rz = -Math.sin(this.heading);
+    this.speed = this.velX * fx + this.velZ * fz;
+    this.lateralSpeed = this.velX * rx + this.velZ * rz;
+
+    // Suspension nose-dive & chassis jolt proportional to crash energy
+    this.pitchVel -= Math.min(3.4, 0.2 + s * 2.1);
+
+    // Off-center bumper hit imparts spin-out yaw & at high speed even a body roll jolt!
+    const relX = hitPos.x - this.position.x;
+    const relZ = hitPos.z - this.position.z;
+    const side = relX * rx + relZ * rz;
+    const sideSign = side >= 0 ? 1 : -1;
+    this.yawRate -= sideSign * Math.min(3.6, s * 1.9);
+    if (s > 0.75) {
+      this.rollVel += sideSign * Math.min(4.2, (s - 0.65) * 3.4);
+    }
+  }
+
+  /**
    * GTA-style car recovery (R key): flips an overturned/rolled car back onto all 4 wheels,
    * preserving the exact transmission mode (Automatic or Manual) the player was using!
    */
@@ -1011,21 +1045,27 @@ export class Vehicle {
       longAccel -= Math.min(14, (vForward - currentGearMax) * 1.4);
     }
 
+    // Progressive brake pedal modulation (0..1 over ~0.18s) so braking feels smooth & realistic instead of abrupt!
+    const effBrakeForce = this.sportMode ? this.brakeForce : Math.min(this.brakeForce, 11.0);
     if (input.brake > 0) {
+      this.brakeRamp = Math.min(1, this.brakeRamp + clampedDt * 5.5);
+      const progBrake = input.brake * (0.35 + 0.65 * this.brakeRamp);
       if (this.autoTransmission) {
         if (vForward > 0.6) {
-          longAccel -= input.brake * this.brakeForce * groundedFactor;
+          longAccel -= progBrake * effBrakeForce * groundedFactor;
         } else if (vForward > -16) {
           // In Auto mode, holding S cleanly accelerates backwards in Reverse!
-          longAccel -= input.brake * (this.accel * 0.68) * groundedFactor;
+          longAccel -= input.brake * (this.accel * modeAccelMult * 0.68) * groundedFactor;
         }
       } else if (vForward > 1.0) {
-        longAccel -= input.brake * this.brakeForce * groundedFactor;
+        longAccel -= progBrake * effBrakeForce * groundedFactor;
       } else if (vForward < -1.0) {
-        longAccel += input.brake * this.brakeForce * groundedFactor;
+        longAccel += progBrake * effBrakeForce * groundedFactor;
       } else {
-        longAccel -= input.brake * (this.accel * 0.48) * groundedFactor;
+        longAccel -= input.brake * (this.accel * modeAccelMult * 0.48) * groundedFactor;
       }
+    } else {
+      this.brakeRamp = 0;
     }
 
     // Real ICGC 2m LiDAR hill slope gravity (only pulls along slope while grounded)

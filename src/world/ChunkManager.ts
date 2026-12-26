@@ -3,7 +3,7 @@ import type { OSMRoad, WorldChunkData, WorldManifest } from '../types';
 import { ElevationService } from './ElevationService';
 import { SpatialGrid } from './SpatialGrid';
 import { createSharedCityMaterials, type SharedCityMaterials } from './SharedMaterials';
-import { ChunkBuilder, type BuiltChunk, type RoadSegment } from './ChunkBuilder';
+import { ChunkBuilder, type BuiltChunk, type DynamicContainer, type RoadSegment } from './ChunkBuilder';
 
 /**
  * Dynamic 1km x 1km spatial chunk streamer for the 52.1 km² metropolitan area:
@@ -37,6 +37,8 @@ export class ChunkManager {
   private activeNamedSegments: RoadSegment[] = [];
   private activeDrivableSurfaces: THREE.Mesh[] = [];
   private speedBumps: { x: number; z: number }[] = [];
+  private globalContainers: DynamicContainer[] = [];
+  private containerDummy = new THREE.Object3D();
   private listsDirty = true;
   private proceduralRoot = new THREE.Group();
   private raycaster = new THREE.Raycaster();
@@ -237,21 +239,39 @@ export class ChunkManager {
         this.root.add(bins);
       }
 
-      // 4. 402 REAL OSM Recycling Container Islands (contenedores amarillo/azul/verde/gris)!
+      // 4. 402 REAL OSM Recycling Container Islands (contenedores amarillo/azul/verde/gris) — physically knockable!
       if (data.recycling && data.recycling.length > 0) {
         const cGeo = new THREE.BoxGeometry(1.15, 1.45, 1.05);
-        cGeo.translate(0, 0.725, 0);
         const binMats = [this.mats.binYellow, this.mats.binBlue, this.mats.binGreen, this.mats.binGrey];
         for (let mIdx = 0; mIdx < 4; mIdx++) {
           const inst = new THREE.InstancedMesh(cGeo, binMats[mIdx], data.recycling.length);
           for (let i = 0; i < data.recycling.length; i++) {
             const [x, z] = data.recycling[i];
-            const y = this.elevation.getHeight(x, z) + 0.48;
-            dummy.position.set(x + (mIdx - 1.5) * 1.25, y, z);
+            const cx = x + (mIdx - 1.5) * 1.25;
+            const cy = this.elevation.getHeight(cx, z) + 0.48 + 0.725;
+            dummy.position.set(cx, cy, z);
             dummy.rotation.set(0, 0, 0);
             dummy.scale.set(1, 1, 1);
             dummy.updateMatrix();
             inst.setMatrixAt(i, dummy.matrix);
+            this.globalContainers.push({
+              mesh: inst,
+              index: i,
+              x: cx,
+              y: cy,
+              z,
+              vx: 0,
+              vy: 0,
+              vz: 0,
+              rotX: 0,
+              rotY: 0,
+              rotZ: 0,
+              angX: 0,
+              angY: 0,
+              angZ: 0,
+              awake: false,
+              hitCooldown: 0,
+            });
           }
           inst.instanceMatrix.needsUpdate = true;
           this.root.add(inst);
@@ -803,5 +823,197 @@ export class ChunkManager {
       }
     }
     return bestY + 0.02 + bumpBoost;
+  }
+
+  /**
+   * Simulates dynamic 3D rigid-body knock-over physics for all Badalona recycling containers:
+   * - Car impacts launch, spin & tumble containers onto their side with domino chain reactions!
+   * - Only updates GPU instance matrices for awake/hit containers (zero idle overhead).
+   */
+  public updateDynamicContainers(
+    dt: number,
+    carPos: THREE.Vector3,
+    carVelX: number,
+    carVelZ: number,
+    onCarHit: (impactStrength: number, hitPos: THREE.Vector3, hitNormal: THREE.Vector3) => void,
+    onWallBounce?: (strength: number, hitPos: THREE.Vector3) => void
+  ) {
+    const clampedDt = Math.min(dt, 0.05);
+    const dirtyMeshes = new Set<THREE.InstancedMesh>();
+    const awakeList: DynamicContainer[] = [];
+
+    const processList = (list: DynamicContainer[]) => {
+      for (let i = 0; i < list.length; i++) {
+        const c = list[i];
+        if (c.hitCooldown > 0) c.hitCooldown -= clampedDt;
+
+        // 1. Check collision with player's vehicle
+        const dx = c.x - carPos.x;
+        const dz = c.z - carPos.z;
+        if (Math.abs(dx) < 2.4 && Math.abs(dz) < 2.4) {
+          const distSq = dx * dx + dz * dz;
+          const hitRadius = 1.65;
+          if (distSq < hitRadius * hitRadius && c.hitCooldown <= 0) {
+            const dist = Math.max(0.15, Math.sqrt(distSq));
+            const nx = dx / dist;
+            const nz = dz / dist;
+            const carSpeed = Math.hypot(carVelX, carVelZ);
+            // Kinetic impact scales strongly with speed: gentle nudge when slow, massive accident when fast!
+            const strength = Math.min(1.5, Math.pow(carSpeed / 26, 1.45));
+
+            // Heavy realistic recycling container mass (~250 kg): tips over & slides realistically instead of flying too far!
+            c.vx = carVelX * (0.38 + Math.min(0.24, strength * 0.16)) + nx * (0.85 + carSpeed * 0.16);
+            c.vz = carVelZ * (0.38 + Math.min(0.24, strength * 0.16)) + nz * (0.85 + carSpeed * 0.16);
+            c.vy = Math.min(5.0, 0.35 + carSpeed * 0.13);
+
+            // Weighty tumble perpendicular to travel direction
+            const spinMag = Math.min(9.5, 1.3 + carSpeed * 0.24);
+            c.angX = nz * spinMag;
+            c.angZ = -nx * spinMag;
+            c.angY = (Math.random() - 0.5) * Math.min(7.5, 0.8 + carSpeed * 0.18);
+
+            // Push slightly outside overlap immediately
+            c.x += nx * (hitRadius - dist + 0.15);
+            c.z += nz * (hitRadius - dist + 0.15);
+            c.awake = true;
+            c.hitCooldown = 0.18;
+
+            onCarHit(
+              strength,
+              new THREE.Vector3(c.x, c.y, c.z),
+              new THREE.Vector3(-nx, 0.35, -nz).normalize()
+            );
+          }
+        }
+
+        if (!c.awake) continue;
+        awakeList.push(c);
+
+        // 2. Integrate weighty 3D ballistic motion, building-wall bounce, tumbling rotation & ground friction
+        c.vy -= 22.0 * clampedDt;
+        c.x += c.vx * clampedDt;
+        c.y += c.vy * clampedDt;
+        c.z += c.vz * clampedDt;
+        c.rotX += c.angX * clampedDt;
+        c.rotY += c.angY * clampedDt;
+        c.rotZ += c.angZ * clampedDt;
+
+        // Bounce cleanly off Badalona building facades & walls (heavy damped bounce, never clips through!)
+        const wallCol = this.collider.resolveCircle(c.x, c.z, 0.68);
+        if (wallCol.hit) {
+          c.x = wallCol.x;
+          c.z = wallCol.z;
+          const vn = c.vx * wallCol.nx + c.vz * wallCol.nz;
+          if (vn < 0) {
+            const impactSpd = -vn;
+            c.vx -= 1.35 * vn * wallCol.nx;
+            c.vz -= 1.35 * vn * wallCol.nz;
+            c.vx *= 0.52;
+            c.vz *= 0.52;
+            c.vy = Math.max(c.vy, Math.min(1.6, impactSpd * 0.1));
+            c.angY += (Math.random() - 0.5) * Math.min(6, impactSpd * 0.5);
+            c.angX = wallCol.nz * Math.min(6, impactSpd * 0.38);
+            c.angZ = -wallCol.nx * Math.min(6, impactSpd * 0.38);
+            if (onWallBounce && impactSpd > 2.2) {
+              onWallBounce(
+                Math.min(0.85, impactSpd / 18),
+                new THREE.Vector3(c.x, c.y, c.z)
+              );
+            }
+          }
+        }
+
+        // Effective half-height depends on whether the container is upright (0.725m) or tipped on its side (~0.56m)
+        const tiltSin = Math.min(1, Math.hypot(Math.sin(c.rotX), Math.sin(c.rotZ)));
+        const halfH = 0.725 - tiltSin * 0.165;
+        const floorY = this.elevation.getHeight(c.x, c.z) + 0.48 + halfH;
+
+        if (c.y <= floorY) {
+          c.y = floorY;
+          if (c.vy < -1.5) {
+            c.vy = -c.vy * 0.18;
+          } else {
+            c.vy = 0;
+          }
+          // Heavy ground sliding friction & settle cleanly onto its side (90 deg) or upright (0 deg)
+          const damp = Math.exp(-6.8 * clampedDt);
+          c.vx *= damp;
+          c.vz *= damp;
+          c.angX *= Math.exp(-5.4 * clampedDt);
+          c.angY *= Math.exp(-5.4 * clampedDt);
+          c.angZ *= Math.exp(-5.4 * clampedDt);
+
+          // Gently pull tipped container flat onto 90 deg side once slow
+          if (Math.abs(c.angX) < 1.2 && Math.abs(c.angZ) < 1.2) {
+            const snapX = Math.round(c.rotX / (Math.PI * 0.5)) * (Math.PI * 0.5);
+            const snapZ = Math.round(c.rotZ / (Math.PI * 0.5)) * (Math.PI * 0.5);
+            c.rotX = THREE.MathUtils.lerp(c.rotX, snapX, Math.min(1, clampedDt * 7));
+            c.rotZ = THREE.MathUtils.lerp(c.rotZ, snapZ, Math.min(1, clampedDt * 7));
+          }
+        }
+
+        // Write updated transform back to the InstancedMesh
+        this.containerDummy.position.set(c.x, c.y, c.z);
+        this.containerDummy.rotation.set(c.rotX, c.rotY, c.rotZ);
+        this.containerDummy.scale.set(1, 1, 1);
+        this.containerDummy.updateMatrix();
+        c.mesh.setMatrixAt(c.index, this.containerDummy.matrix);
+        dirtyMeshes.add(c.mesh);
+
+        // Sleep once settled
+        const linSpd = Math.hypot(c.vx, c.vy, c.vz);
+        const angSpd = Math.hypot(c.angX, c.angY, c.angZ);
+        if (c.y <= floorY + 0.02 && linSpd < 0.08 && angSpd < 0.08) {
+          c.vx = c.vy = c.vz = 0;
+          c.angX = c.angY = c.angZ = 0;
+          c.awake = false;
+        }
+      }
+    };
+
+    processList(this.globalContainers);
+    for (const ch of this.loaded.values()) {
+      if (ch.dynamicContainers.length > 0) processList(ch.dynamicContainers);
+    }
+
+    // 3. Domino chain reaction: flying containers knock over neighboring containers in the same island!
+    if (awakeList.length > 0) {
+      const checkDomino = (list: DynamicContainer[]) => {
+        for (let a = 0; a < awakeList.length; a++) {
+          const src = awakeList[a];
+          const srcSpd = Math.hypot(src.vx, src.vz);
+          if (srcSpd < 1.6) continue;
+          for (let i = 0; i < list.length; i++) {
+            const dst = list[i];
+            if (dst === src || dst.hitCooldown > 0) continue;
+            const dx = dst.x - src.x;
+            const dz = dst.z - src.z;
+            if (Math.abs(dx) > 1.35 || Math.abs(dz) > 1.35) continue;
+            const dSq = dx * dx + dz * dz;
+            if (dSq < 1.15 * 1.15 && dSq > 0.001) {
+              const d = Math.sqrt(dSq);
+              const nx = dx / d, nz = dz / d;
+              dst.vx = src.vx * 0.72 + nx * 1.8;
+              dst.vz = src.vz * 0.72 + nz * 1.8;
+              dst.vy = Math.max(dst.vy, 1.5);
+              dst.angX = nz * 4.5;
+              dst.angZ = -nx * 4.5;
+              dst.awake = true;
+              dst.hitCooldown = 0.22;
+              src.vx *= 0.65;
+              src.vz *= 0.65;
+            }
+          }
+        }
+      };
+      checkDomino(this.globalContainers);
+      for (const ch of this.loaded.values()) {
+        if (ch.dynamicContainers.length > 0) checkDomino(ch.dynamicContainers);
+      }
+    }
+
+    for (const m of dirtyMeshes) {
+      m.instanceMatrix.needsUpdate = true;
+    }
   }
 }

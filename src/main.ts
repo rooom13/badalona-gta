@@ -23,10 +23,10 @@ import { MobileControls } from './ui/MobileControls';
 const TELEPORT_SPOTS: Record<string, TeleportLocation> = {
   marti_pujol_dalt: {
     id: 'marti_pujol_dalt',
-    label: "Av. d'en Martí Pujol (Dalt · Bajada al mar)",
-    x: 296.7,
-    z: -2176.2,
-    heading: -2.558,
+    label: "Pompeu Fabra · Av. Martí Pujol (hacia el mar)",
+    x: 1083.8,
+    z: -439.2,
+    heading: -2.523,
   },
   badalona_centre: {
     id: 'badalona_centre',
@@ -146,6 +146,7 @@ class BadalonaGame {
   private currentCamLook = new THREE.Vector3();
   private prevCamTarget = new THREE.Vector3();
   private hasPrevCamTarget = false;
+  private cameraShake = 0;
 
   private smokePool: { mesh: THREE.Mesh; life: number; vx: number; vy: number; vz: number }[] = [];
   private sparkPool: {
@@ -497,6 +498,7 @@ class BadalonaGame {
       if (this.activeVehicle && this.activeVehicle.crashIntensity > 0) {
         const ci = this.activeVehicle.crashIntensity;
         this.sound.playCrash(ci);
+        this.cameraShake = Math.min(1.0, Math.max(this.cameraShake, ci * 0.85));
         this.spawnCollisionSparks(
           this.activeVehicle.crashPoint,
           this.activeVehicle.crashNormal,
@@ -867,6 +869,7 @@ class BadalonaGame {
       if (this.activeVehicle && this.activeVehicle.crashIntensity > 0) {
         const ci = this.activeVehicle.crashIntensity;
         this.sound.playCrash(ci);
+        this.cameraShake = Math.min(1.0, Math.max(this.cameraShake, ci * 0.85));
         this.spawnCollisionSparks(
           this.activeVehicle.crashPoint,
           this.activeVehicle.crashNormal,
@@ -910,6 +913,40 @@ class BadalonaGame {
         (wx, wz, refY) => this.chunks.sampleDriveHeight(wx, wz, refY)
       );
 
+      // Dynamic 3D collision physics for all Badalona recycling containers (knock them over & chain-react!)
+      this.chunks.updateDynamicContainers(
+        dt,
+        this.activeVehicle.position,
+        this.activeVehicle.velX,
+        this.activeVehicle.velZ,
+        (strength, hitPos, hitNormal) => {
+          if (!this.activeVehicle) return;
+          this.activeVehicle.applyObstacleImpact(strength, hitPos);
+          this.sound.playContainerCrash(strength);
+          if (strength > 0.55) {
+            // High-speed accident: layer full metallic crash crunch & screech on top!
+            this.sound.playCrash(Math.min(1, strength));
+          }
+          // Camera shake scales strongly with speed: tiny tap when slow, violent accident shake when fast!
+          const shakeAmt = Math.min(1.4, strength * 0.95);
+          this.cameraShake = Math.max(this.cameraShake, shakeAmt);
+          const sparkCount = Math.round(3 + strength * 22);
+          this.spawnCollisionSparks(hitPos, hitNormal, Math.min(1.2, strength), sparkCount);
+          const smokeCount = strength > 0.7 ? 4 : 1;
+          for (let k = 0; k < smokeCount; k++) {
+            this.spawnSmoke(
+              hitPos.x + (Math.random() - 0.5) * 1.1,
+              hitPos.y + 0.2,
+              hitPos.z + (Math.random() - 0.5) * 1.1
+            );
+          }
+        },
+        (wallStrength, wallPos) => {
+          this.sound.playContainerCrash(wallStrength * 0.75);
+          this.spawnSmoke(wallPos.x, wallPos.y, wallPos.z);
+        }
+      );
+
       if (this.activeVehicle.drifting) {
         this.smokeTimer += dt;
         if (this.smokeTimer > 0.03) {
@@ -940,6 +977,7 @@ class BadalonaGame {
       if (this.activeVehicle && this.activeVehicle.crashIntensity > 0) {
         const ci = this.activeVehicle.crashIntensity;
         this.sound.playCrash(ci);
+        this.cameraShake = Math.min(1.0, Math.max(this.cameraShake, ci * 0.85));
         this.spawnCollisionSparks(
           this.activeVehicle.crashPoint,
           this.activeVehicle.crashNormal,
@@ -1010,6 +1048,7 @@ class BadalonaGame {
       if (this.activeVehicle && this.activeVehicle.crashIntensity > 0) {
         const ci = this.activeVehicle.crashIntensity;
         this.sound.playCrash(ci);
+        this.cameraShake = Math.min(1.0, Math.max(this.cameraShake, ci * 0.85));
         this.spawnCollisionSparks(
           this.activeVehicle.crashPoint,
           this.activeVehicle.crashNormal,
@@ -1191,6 +1230,14 @@ class BadalonaGame {
 
         this.camera.position.copy(desiredPos);
         this.camera.quaternion.copy(cockpitQuat);
+        if (this.cameraShake > 0.01) {
+          const amp = this.cameraShake * 0.14;
+          this.camera.position.x += (Math.random() - 0.5) * amp;
+          this.camera.position.y += (Math.random() - 0.5) * amp;
+          this.camera.position.z += (Math.random() - 0.5) * amp;
+          this.cameraShake *= Math.exp(-8.0 * dt);
+          if (this.cameraShake < 0.01) this.cameraShake = 0;
+        }
         this.currentCamPos.copy(desiredPos);
         this.prevCamTarget.copy(target);
         this.hasPrevCamTarget = true;
@@ -1266,6 +1313,14 @@ class BadalonaGame {
     this.currentCamPos.lerp(desiredPos, smooth);
     this.currentCamLook.lerp(desiredLook, smooth);
     this.camera.position.copy(this.currentCamPos);
+    if (this.cameraShake > 0.01) {
+      const amp = this.cameraShake * 0.42;
+      this.camera.position.x += (Math.random() - 0.5) * amp;
+      this.camera.position.y += (Math.random() - 0.5) * amp * 0.85;
+      this.camera.position.z += (Math.random() - 0.5) * amp;
+      this.cameraShake *= Math.exp(-7.5 * dt);
+      if (this.cameraShake < 0.01) this.cameraShake = 0;
+    }
     this.camera.lookAt(this.currentCamLook);
   }
 }

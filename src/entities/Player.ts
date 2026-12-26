@@ -174,9 +174,48 @@ export class Player {
 
     const frontTuft = new THREE.Mesh(new THREE.BoxGeometry(0.088, 0.022, 0.032), grayHairMat);
     frontTuft.position.set(0, 0.086, -0.075);
+
+    // Expressive 60-year-old gentleman face (-Z front): eyes, bushy gray brows, glasses, nose, ears & mustache!
+    const eyeWhiteMat = new THREE.MeshBasicMaterial({ color: '#f8fafc' });
+    const pupilMat = new THREE.MeshBasicMaterial({ color: '#1e293b' });
+    const glassesFrameMat = new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.3, metalness: 0.8 });
+    const mouthMat = new THREE.MeshStandardMaterial({ color: '#9a5b4a', roughness: 0.7 });
+
+    for (const sx of [-0.036, 0.036]) {
+      // Eyes
+      const sclera = new THREE.Mesh(new THREE.SphereGeometry(0.013, 8, 8), eyeWhiteMat);
+      sclera.position.set(sx, 0.016, -0.102);
+      const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.007, 6, 6), pupilMat);
+      pupil.position.set(sx, 0.016, -0.112);
+      // Bushy gray eyebrows
+      const brow = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.011, 0.014), grayHairMat);
+      brow.position.set(sx, 0.036, -0.104);
+      brow.rotation.z = sx < 0 ? 0.08 : -0.08;
+      // Classic metallic rimmed glasses
+      const lensRim = new THREE.Mesh(new THREE.TorusGeometry(0.022, 0.0032, 6, 14), glassesFrameMat);
+      lensRim.position.set(sx, 0.014, -0.114);
+      hairFringeGroup.add(sclera, pupil, brow, lensRim);
+    }
+    // Glasses nose bridge
+    const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.004, 0.005), glassesFrameMat);
+    bridge.position.set(0, 0.017, -0.115);
+    // 3D Nose
+    const nose = new THREE.Mesh(new THREE.SphereGeometry(0.016, 8, 8), skinMat);
+    nose.scale.set(0.85, 1.1, 1.2);
+    nose.position.set(0, -0.006, -0.112);
+    // Ears
+    for (const sx of [-0.102, 0.102]) {
+      const ear = new THREE.Mesh(new THREE.SphereGeometry(0.018, 8, 8), skinMat);
+      ear.scale.set(0.55, 1.15, 0.85);
+      ear.position.set(sx, 0.004, -0.004);
+      hairFringeGroup.add(ear);
+    }
+    // Gray mustache + subtle mouth underneath
     const mustache = new THREE.Mesh(new THREE.BoxGeometry(0.072, 0.017, 0.018), grayHairMat);
-    mustache.position.set(0, -0.035, -0.108);
-    hairFringeGroup.add(frontTuft, mustache);
+    mustache.position.set(0, -0.034, -0.108);
+    const mouth = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.007, 0.01), mouthMat);
+    mouth.position.set(0, -0.052, -0.102);
+    hairFringeGroup.add(frontTuft, bridge, nose, mustache, mouth);
 
     // === ARTICULATED ARMS WITH REAL ROUNDED SHOULDERS & ELBOWS ===
     const shoulderCapGeo = new THREE.SphereGeometry(0.076, 12, 10);
@@ -226,8 +265,8 @@ export class Player {
       this.rightArm
     );
     this.root.add(this.leftLeg, this.rightLeg, this.torsoGroup);
-    // Stocky, grounded visual scale (~1.38m) matching our Badalona streets & cars cleanly
-    this.root.scale.set(0.92, 0.80, 0.92);
+    // Naturally proportioned 60yo build (slimmer width, stocky shorter legs, real shoulders & coronilla)
+    this.root.scale.set(0.75, 0.80, 0.77);
   }
 
   public spawnAt(
