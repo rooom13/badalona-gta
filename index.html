@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <title>Badalona 3D — Simulador Urbano & Conducción (OSM + NASA SRTM + ICGC)</title>
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="game-canvas"></canvas>
+
+      <!-- Loading overlay -->
+      <div id="loading-screen">
+        <div class="loading-card">
+          <div class="loading-badge">52 KM² ESCALA REAL 1:1 · OSM + CATASTRO + ICGC LIDAR 2M</div>
+          <h1>BADALONA <span>3D</span></h1>
+          <p id="loading-status">Cargando Badalona, Santa Coloma, Sant Adrià y Montgat...</p>
+          <div class="progress-track">
+            <div id="loading-bar" class="progress-fill"></div>
+          </div>
+          <div class="loading-meta">
+            <span>81.716 edificios reales</span>
+            <span>·</span>
+            <span>21.683 calles</span>
+            <span>·</span>
+            <span>Riu Besòs, C-31, B-20</span>
+            <span>·</span>
+            <span>LiDAR 2m + Ortofoto ICGC</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- GTA-style HUD -->
+      <div id="hud" class="hidden">
+        <!-- Top-Left: Location, Barrio, GPS, ICGC LiDAR Elevation -->
+        <div class="hud-top-left">
+          <div class="location-card">
+            <div class="street-name" id="hud-street">Badalona Centre</div>
+            <div class="barrio-name" id="hud-barrio">Centre · Badalona</div>
+            <div class="location-sub">
+              <span id="hud-gps">41.4480° N, 2.2485° E</span>
+              <span class="sep">·</span>
+              <span id="hud-elev" title="Elevación real ICGC LiDAR 2m">ICGC LiDAR 2m: 12 m</span>
+            </div>
+          </div>
+          <div class="mode-pill" id="hud-mode">🚗 CONDUCIENDO · Deportivo GT</div>
+        </div>
+
+        <!-- Top-Right: Controls & Environment Switcher -->
+        <div class="hud-top-right">
+          <div class="toolbar">
+            <select id="teleport-select" title="Teletransportar a lugar icónico del Barcelonès Nord">
+              <option value="badalona_centre">📍 Badalona Centre · Plaça de la Vila</option>
+              <option value="pont_petroli">🌊 Pont del Petroli & Platja</option>
+              <option value="port_badalona">⚓ Port de Badalona (Marina)</option>
+              <option value="olimpic_c31">🏀 Palau Olímpic / C-31 Gorg</option>
+              <option value="ca_larnus_b20">⛰️ Ca l'Arnús / Dalt la Vila</option>
+              <option value="tres_xemeneies">🏭 Les Tres Xemeneies (Sant Adrià)</option>
+              <option value="sant_adria_besos">🌉 Sant Adrià · Pont del Besòs</option>
+              <option value="santa_coloma_centre">🏙️ Santa Coloma de Gramenet</option>
+              <option value="can_zam_b20">🛣️ Can Zam / B-20 Ronda de Dalt</option>
+              <option value="montgat_tunel">🚆 Estació & Túnel de Montgat</option>
+            </select>
+            <button id="btn-google3d" title="Activar Google Photorealistic 3D Tiles (requiere API key)">🌍 3D Real</button>
+            <button id="btn-drone" title="Activar / salir modo Dron libre (V)">🚁 Dron</button>
+            <button id="btn-time" title="Cambiar hora del día (T)">☀️ Día</button>
+            <button id="btn-cam" title="Cambiar cámara (C)">🎥 3ª Pers.</button>
+            <button id="btn-audio" title="Activar/silenciar sonido (M)">🔊</button>
+            <button id="btn-help" title="Mostrar controles (H / ?)">?</button>
+          </div>
+          <div class="fps-badge" id="hud-fps">60 FPS</div>
+        </div>
+
+        <!-- Center interaction prompt (Enter/Exit car) -->
+        <div id="interact-prompt" class="hidden">
+          <span class="key-cap">F</span>
+          <span id="interact-text">Entrar al vehículo</span>
+        </div>
+
+        <!-- Bottom-Left: Live Rotating GTA Minimap -->
+        <div class="hud-bottom-left">
+          <div class="minimap-frame">
+            <canvas id="minimap-canvas" width="210" height="210"></canvas>
+            <div class="minimap-north" id="minimap-north">N</div>
+            <div class="minimap-label">BADALONA · 1:1</div>
+          </div>
+        </div>
+
+        <!-- Bottom-Right: Race Car Gauge / Foot / Drone Status -->
+        <div class="hud-bottom-right">
+          <div id="vehicle-hud" class="race-gauge-card">
+            <div class="race-dial-wrap">
+              <!-- F1 / GT3 Shift-Light LED Bar -->
+              <div class="shift-leds" id="hud-shift-leds">
+                <span class="led g"></span>
+                <span class="led g"></span>
+                <span class="led g"></span>
+                <span class="led y"></span>
+                <span class="led y"></span>
+                <span class="led r"></span>
+                <span class="led r"></span>
+              </div>
+
+              <!-- 270-degree Motorsport Tachometer SVG -->
+              <svg class="race-dial-svg" viewBox="0 0 220 220" aria-hidden="true">
+                <defs>
+                  <linearGradient id="rpm-arc-grad" x1="0%" y1="100%" x2="100%" y2="0%">
+                    <stop offset="0%" stop-color="#22c55e" />
+                    <stop offset="58%" stop-color="#f59e0b" />
+                    <stop offset="86%" stop-color="#ef4444" />
+                    <stop offset="100%" stop-color="#ff2d55" />
+                  </linearGradient>
+                  <linearGradient id="rpm-turbo-grad" x1="0%" y1="100%" x2="100%" y2="0%">
+                    <stop offset="0%" stop-color="#0284c7" />
+                    <stop offset="60%" stop-color="#38bdf8" />
+                    <stop offset="100%" stop-color="#e0f2fe" />
+                  </linearGradient>
+                  <radialGradient id="dial-bg" cx="50%" cy="45%" r="55%">
+                    <stop offset="0%" stop-color="#172033" />
+                    <stop offset="75%" stop-color="#0b111e" />
+                    <stop offset="100%" stop-color="#060a12" />
+                  </radialGradient>
+                </defs>
+
+                <!-- Outer metallic bezel & dark dial face -->
+                <circle cx="110" cy="110" r="105" fill="url(#dial-bg)" stroke="rgba(148,163,184,0.32)" stroke-width="2.5" />
+                <circle cx="110" cy="110" r="97" fill="none" stroke="rgba(255,255,255,0.06)" stroke-width="1" />
+
+                <!-- Background 270-deg track (radius 84, circumference = 527.79, 270 deg = 395.84) -->
+                <circle
+                  class="gauge-track"
+                  cx="110" cy="110" r="84"
+                  fill="none"
+                  stroke="rgba(148,163,184,0.16)"
+                  stroke-width="11"
+                  stroke-linecap="round"
+                  stroke-dasharray="395.84 527.79"
+                  transform="rotate(135 110 110)"
+                />
+
+                <!-- Redline zone marker (top ~17% of the 270-deg sweep = ~67px) -->
+                <circle
+                  cx="110" cy="110" r="84"
+                  fill="none"
+                  stroke="rgba(239,68,68,0.42)"
+                  stroke-width="11"
+                  stroke-dasharray="67 527.79"
+                  transform="rotate(359 110 110)"
+                />
+
+                <!-- Live glowing RPM progress arc -->
+                <circle
+                  id="hud-rpm-arc"
+                  cx="110" cy="110" r="84"
+                  fill="none"
+                  stroke="url(#rpm-arc-grad)"
+                  stroke-width="11"
+                  stroke-linecap="round"
+                  stroke-dasharray="395.84 527.79"
+                  stroke-dashoffset="350"
+                  transform="rotate(135 110 110)"
+                />
+
+                <!-- Major RPM ticks & labels (0..8 x1000 RPM) -->
+                <g class="gauge-ticks" id="hud-gauge-ticks"></g>
+
+                <!-- Racing Needle -->
+                <g id="hud-rpm-needle" transform="rotate(-135 110 110)">
+                  <line x1="110" y1="110" x2="110" y2="31" stroke="#ff3b30" stroke-width="3" stroke-linecap="round" />
+                  <circle cx="110" cy="110" r="7" fill="#1e293b" stroke="#f8fafc" stroke-width="2" />
+                </g>
+              </svg>
+
+              <!-- Center Digital Cockpit Cluster -->
+              <div class="dial-center">
+                <div class="dial-gear-row">
+                  <div class="gear-display" id="hud-gear">1</div>
+                  <span class="turbo-pill hidden" id="hud-turbo-pill">NITRO</span>
+                </div>
+                <div class="speed-value" id="hud-speed">0</div>
+                <div class="dial-unit">KM/H</div>
+                <div class="rpm-readout" id="hud-rpm-num">850 RPM</div>
+              </div>
+            </div>
+
+            <!-- Interactive Gear Strip (A R N 1 2 3 4 5 6) -->
+            <div class="gear-strip" id="hud-gear-strip">
+              <span data-g="auto" id="btn-auto-gear" class="auto-on" title="Alternar cambio Automático / Manual (G)">A</span>
+              <span data-g="-1">R</span>
+              <span data-g="0">N</span>
+              <span data-g="1" class="active">1</span>
+              <span data-g="2">2</span>
+              <span data-g="3">3</span>
+              <span data-g="4">4</span>
+              <span data-g="5">5</span>
+              <span data-g="6">6</span>
+            </div>
+            <div class="vehicle-meta">
+              <div class="vehicle-meta-row">
+                <span id="hud-vehicle-name">Badalona GT Coupe</span>
+                <button id="btn-drive-mode" class="drive-mode-badge" title="Cambiar modo Normal / Sport (X)">NORMAL</button>
+              </div>
+              <span class="hint-key">[X] Normal/Sport · [Q/E] Marchas · [G] Auto · [F] Bajar · [Espacio] Derrape</span>
+            </div>
+          </div>
+
+          <div id="foot-hud" class="speedo-card hidden">
+            <div class="foot-title">🚶 A PIE — MODO GTA</div>
+            <div class="vehicle-meta">
+              <span id="hud-foot-state">Caminando</span>
+              <span class="hint-key">[WASD] Mover · [WW / Shift] Correr · [Espacio] Saltar · [F] Entrar coche</span>
+            </div>
+          </div>
+
+          <div id="drone-hud" class="speedo-card hidden">
+            <div class="speedo-row">
+              <div class="speed-value" id="hud-drone-speed">0</div>
+              <div class="speed-unit">
+                <span>KM/H</span>
+                <span class="gear-badge" id="hud-drone-alt">10m</span>
+              </div>
+            </div>
+            <div class="vehicle-meta" style="margin-top: 8px;">
+              <span>🚁 MODO DRON LIBRE</span>
+              <span class="hint-key">[WASD] Volar · [Espacio/Q] Subir/Bajar · [Shift] Turbo · [V] Salir</span>
+            </div>
+          </div>
+        </div>
+        <!-- Mobile Touch Steering Wheel & Driving Controls (auto-shown on mobile/touch devices) -->
+        <div id="mobile-controls" class="hidden">
+          <!-- Left: Interactive Analog Steering Wheel -->
+          <div id="touch-wheel-zone" class="touch-wheel-zone" aria-label="Volante táctil">
+            <svg id="touch-wheel-svg" class="touch-wheel-svg" viewBox="0 0 160 160" aria-hidden="true">
+              <defs>
+                <radialGradient id="wheel-hub-grad" cx="50%" cy="40%" r="60%">
+                  <stop offset="0%" stop-color="#334155" />
+                  <stop offset="100%" stop-color="#0f172a" />
+                </radialGradient>
+              </defs>
+              <!-- Outer leather rim -->
+              <circle cx="80" cy="80" r="64" fill="none" stroke="rgba(15,23,42,0.88)" stroke-width="18" />
+              <circle cx="80" cy="80" r="64" fill="none" stroke="rgba(226,232,240,0.28)" stroke-width="2" />
+              <!-- Red 12-o'clock motorsport alignment stripe -->
+              <rect x="74" y="7" width="12" height="18" rx="3" fill="#ef4444" />
+              <!-- 3 sporty metallic spokes -->
+              <path d="M22 76 L62 76 L64 88 L24 88 Z" fill="#94a3b8" opacity="0.88" />
+              <path d="M138 76 L98 76 L96 88 L136 88 Z" fill="#94a3b8" opacity="0.88" />
+              <path d="M73 96 L87 96 L85 138 L75 138 Z" fill="#94a3b8" opacity="0.88" />
+              <!-- Central GT hub -->
+              <circle cx="80" cy="80" r="21" fill="url(#wheel-hub-grad)" stroke="rgba(248,250,252,0.4)" stroke-width="2" />
+              <text x="80" y="84" text-anchor="middle" fill="#f59e0b" font-size="11" font-weight="900" letter-spacing="1">GT</text>
+            </svg>
+            <div class="touch-wheel-hint">◀ VOLANTE ▶</div>
+          </div>
+
+          <!-- Right: Quick Action Chips + Pedals -->
+          <div class="touch-right-cluster">
+            <div class="touch-action-row">
+              <button id="touch-flip" class="touch-chip chip-warn hidden">R VOLCAR</button>
+              <button id="touch-sport" class="touch-chip">NORMAL</button>
+              <button id="touch-cam" class="touch-chip">CÁM</button>
+              <button id="touch-enter" class="touch-chip">BAJAR</button>
+            </div>
+            <div class="touch-action-row">
+              <button id="touch-gear-down" class="touch-chip chip-gear">Q -</button>
+              <button id="touch-gear-up" class="touch-chip chip-gear">E +</button>
+            </div>
+            <div class="touch-pedals-row">
+              <button id="touch-drift" class="touch-pedal pedal-drift">
+                <span class="pedal-icon">⚡</span>
+                <span class="pedal-label">DRIFT</span>
+              </button>
+              <button id="touch-brake" class="touch-pedal pedal-brake">
+                <span class="pedal-icon">■</span>
+                <span class="pedal-label">FRENO</span>
+              </button>
+              <button id="touch-gas" class="touch-pedal pedal-gas">
+                <span class="pedal-icon">▲</span>
+                <span class="pedal-label">ACEL</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Controls Help Modal -->
+      <div id="help-modal" class="hidden">
+        <div class="help-card">
+          <div class="help-header">
+            <h2>Controles · Badalona 3D</h2>
+            <button id="btn-close-help">✕</button>
+          </div>
+          <div class="help-grid">
+            <div class="help-col">
+              <h3>🚗 Conducción</h3>
+              <ul>
+                <li><kbd>W</kbd> / <kbd>↑</kbd> Acelerar (<kbd>W</kbd><kbd>W</kbd> Turbo 300 km/h en Sport)</li>
+                <li><kbd>X</kbd> Alternar modo <strong>Normal</strong> (defecto) / <strong>Sport</strong></li>
+                <li><kbd>S</kbd> / <kbd>↓</kbd> Frenar / Marcha atrás</li>
+                <li><kbd>A</kbd> <kbd>D</kbd> / <kbd>←</kbd> <kbd>→</kbd> Girar</li>
+                <li><kbd>Q</kbd> Bajar marcha · <kbd>E</kbd> Subir marcha · <kbd>G</kbd> Auto (<kbd>A</kbd>, <kbd>R</kbd>, <kbd>N</kbd>, <kbd>1</kbd>–<kbd>6</kbd>)</li>
+                <li><kbd>Espacio</kbd> Freno de mano / Derrape</li>
+                <li><kbd>F</kbd> Salir / Entrar al coche</li>
+                <li><kbd>L</kbd> Encender / apagar faros</li>
+                <li><kbd>K</kbd> Claxon</li>
+              </ul>
+            </div>
+            <div class="help-col">
+              <h3>🚶 A pie & Cámara</h3>
+              <ul>
+                <li><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Caminar</li>
+                <li><kbd>Shift</kbd> Esprintar</li>
+                <li><kbd>Espacio</kbd> Saltar</li>
+                <li><kbd>Ratón</kbd> Arrastrar para rotar cámara</li>
+                <li><kbd>Rueda</kbd> Zoom de cámara</li>
+                <li><kbd>C</kbd> Cámara (3ª pers. / Interior POV / Águila)</li>
+                <li><kbd>V</kbd> Modo Dron libre (<kbd>Espacio</kbd>/<kbd>Q</kbd> altura, <kbd>Shift</kbd> turbo)</li>
+                <li><kbd>T</kbd> Ciclo Día / Atardecer / Noche</li>
+              </ul>
+            </div>
+          </div>
+          <div class="help-footer">
+            Datos reales: <strong>OpenStreetMap</strong> (edificios, calles, árboles, Pont del Petroli) ·
+            <strong>NASA SRTM 30m</strong> (elevación real) ·
+            <strong>ICGC Catalunya</strong> (ortofoto aérea).
+          </div>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,240 @@
+export interface MobileControlCallbacks {
+  onShiftDown: () => void;
+  onShiftUp: () => void;
+  onToggleSport: () => void;
+  onToggleEnterExit: () => void;
+  onResetUpright: () => void;
+  onCycleCamera: () => void;
+  onUnlockAudio: () => void;
+}
+
+export interface MobileInputState {
+  active: boolean;
+  steer: number; // -1 (right) .. +1 (left)
+  moveY: number; // -1 (back) .. +1 (forward) for foot/drone stick
+  throttle: number; // 0..1
+  brake: number; // 0..1
+  handbrake: boolean;
+  turbo: boolean;
+}
+
+/**
+ * Multi-touch mobile driving & exploration controls:
+ * - Interactive analog SVG steering wheel (rotates up to +/-130 deg)
+ * - Gas (with double-tap Turbo), Brake/Reverse, and Handbrake/Drift pedals
+ * - Quick shift (Q-/E+), Sport toggle (X), Enter/Exit (F), Camera (C), and Flip (R)
+ */
+export class MobileControls {
+  public readonly state: MobileInputState = {
+    active: false,
+    steer: 0,
+    moveY: 0,
+    throttle: 0,
+    brake: 0,
+    handbrake: false,
+    turbo: false,
+  };
+
+  private rootEl = document.getElementById('mobile-controls')!;
+  private wheelZone = document.getElementById('touch-wheel-zone')!;
+  private wheelSvg = document.getElementById('touch-wheel-svg')!;
+  private btnGas = document.getElementById('touch-gas')!;
+  private btnBrake = document.getElementById('touch-brake')!;
+  private btnDrift = document.getElementById('touch-drift')!;
+  private btnGearDown = document.getElementById('touch-gear-down')!;
+  private btnGearUp = document.getElementById('touch-gear-up')!;
+  private btnSport = document.getElementById('touch-sport')!;
+  private btnEnter = document.getElementById('touch-enter')!;
+  private btnFlip = document.getElementById('touch-flip')!;
+  private btnCam = document.getElementById('touch-cam')!;
+
+  private wheelPointerId: number | null = null;
+  private wheelCenterX = 0;
+  private wheelCenterY = 0;
+  private lastGasTapTime = 0;
+  private callbacks: MobileControlCallbacks;
+
+  constructor(callbacks: MobileControlCallbacks) {
+    this.callbacks = callbacks;
+    this.detectAndEnable();
+    this.bindSteeringWheel();
+    this.bindPedals();
+    this.bindActionButtons();
+  }
+
+  private detectAndEnable() {
+    const isTouch =
+      window.matchMedia('(pointer: coarse)').matches ||
+      'ontouchstart' in window ||
+      navigator.maxTouchPoints > 0;
+
+    if (isTouch) {
+      this.enable();
+    } else {
+      // Also auto-enable on first touch event (e.g. hybrid tablet / DevTools device emulation)
+      window.addEventListener(
+        'touchstart',
+        () => {
+          this.enable();
+        },
+        { once: true, passive: true }
+      );
+    }
+  }
+
+  public enable() {
+    if (this.state.active) return;
+    this.state.active = true;
+    document.body.classList.add('is-mobile');
+    this.rootEl.classList.remove('hidden');
+  }
+
+  private bindSteeringWheel() {
+    const updateFromPoint = (clientX: number, clientY: number) => {
+      const maxRadius = 62;
+      const dx = clientX - this.wheelCenterX;
+      const dy = clientY - this.wheelCenterY;
+      // Vehicle steer: +1 = left, -1 = right
+      const steer = Math.max(-1, Math.min(1, -dx / maxRadius));
+      const moveY = Math.max(-1, Math.min(1, -dy / maxRadius));
+      this.state.steer = Math.abs(steer) < 0.06 ? 0 : steer;
+      this.state.moveY = Math.abs(moveY) < 0.12 ? 0 : moveY;
+      this.wheelSvg.style.transform = `rotate(${(-this.state.steer * 130).toFixed(1)}deg)`;
+    };
+
+    const releaseWheel = () => {
+      this.wheelPointerId = null;
+      this.state.steer = 0;
+      this.state.moveY = 0;
+      this.wheelZone.classList.remove('grabbing');
+      this.wheelSvg.style.transform = 'rotate(0deg)';
+    };
+
+    this.wheelZone.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      this.callbacks.onUnlockAudio();
+      if (this.wheelPointerId !== null) return;
+      this.wheelPointerId = e.pointerId;
+      this.wheelZone.setPointerCapture(e.pointerId);
+      const rect = this.wheelZone.getBoundingClientRect();
+      this.wheelCenterX = rect.left + rect.width * 0.5;
+      this.wheelCenterY = rect.top + rect.height * 0.5;
+      this.wheelZone.classList.add('grabbing');
+      updateFromPoint(e.clientX, e.clientY);
+    });
+
+    this.wheelZone.addEventListener('pointermove', (e) => {
+      if (e.pointerId !== this.wheelPointerId) return;
+      e.preventDefault();
+      updateFromPoint(e.clientX, e.clientY);
+    });
+
+    this.wheelZone.addEventListener('pointerup', (e) => {
+      if (e.pointerId !== this.wheelPointerId) return;
+      releaseWheel();
+    });
+    this.wheelZone.addEventListener('pointercancel', (e) => {
+      if (e.pointerId !== this.wheelPointerId) return;
+      releaseWheel();
+    });
+  }
+
+  private bindHoldButton(
+    el: HTMLElement,
+    onChange: (pressed: boolean) => void
+  ) {
+    let activeId: number | null = null;
+    el.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      this.callbacks.onUnlockAudio();
+      if (activeId !== null) return;
+      activeId = e.pointerId;
+      el.setPointerCapture(e.pointerId);
+      el.classList.add('pressed');
+      onChange(true);
+    });
+    const end = (e: PointerEvent) => {
+      if (e.pointerId !== activeId) return;
+      activeId = null;
+      el.classList.remove('pressed');
+      onChange(false);
+    };
+    el.addEventListener('pointerup', end);
+    el.addEventListener('pointercancel', end);
+  }
+
+  private bindPedals() {
+    this.bindHoldButton(this.btnGas, (pressed) => {
+      this.state.throttle = pressed ? 1 : 0;
+      if (pressed) {
+        const now = performance.now();
+        if (now - this.lastGasTapTime < 360) {
+          this.state.turbo = true;
+        }
+        this.lastGasTapTime = now;
+      } else {
+        this.state.turbo = false;
+      }
+    });
+
+    this.bindHoldButton(this.btnBrake, (pressed) => {
+      this.state.brake = pressed ? 1 : 0;
+    });
+
+    this.bindHoldButton(this.btnDrift, (pressed) => {
+      this.state.handbrake = pressed;
+    });
+  }
+
+  private bindActionButtons() {
+    const bindTap = (el: HTMLElement, fn: () => void) => {
+      el.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        this.callbacks.onUnlockAudio();
+        el.classList.add('pressed');
+        fn();
+      });
+      const up = () => el.classList.remove('pressed');
+      el.addEventListener('pointerup', up);
+      el.addEventListener('pointercancel', up);
+    };
+
+    bindTap(this.btnGearDown, () => this.callbacks.onShiftDown());
+    bindTap(this.btnGearUp, () => this.callbacks.onShiftUp());
+    bindTap(this.btnSport, () => this.callbacks.onToggleSport());
+    bindTap(this.btnEnter, () => this.callbacks.onToggleEnterExit());
+    bindTap(this.btnFlip, () => this.callbacks.onResetUpright());
+    bindTap(this.btnCam, () => this.callbacks.onCycleCamera());
+  }
+
+  public syncMode(inVehicle: boolean, inDrone: boolean, sportMode: boolean, flipped: boolean) {
+    if (!this.state.active) return;
+
+    this.btnGearDown.classList.toggle('hidden', !inVehicle || inDrone);
+    this.btnGearUp.classList.toggle('hidden', !inVehicle || inDrone);
+    this.btnSport.classList.toggle('hidden', !inVehicle || inDrone);
+    this.btnFlip.classList.toggle('hidden', !inVehicle || inDrone || !flipped);
+    this.btnEnter.classList.toggle('hidden', inDrone);
+
+    this.btnSport.classList.toggle('sport-on', sportMode);
+    this.btnSport.textContent = sportMode ? 'SPORT' : 'NORMAL';
+
+    if (inDrone) {
+      this.btnGas.querySelector('.pedal-label')!.textContent = 'SUBIR';
+      this.btnBrake.classList.remove('hidden');
+      this.btnBrake.querySelector('.pedal-label')!.textContent = 'BAJAR';
+      this.btnDrift.querySelector('.pedal-label')!.textContent = 'TURBO';
+    } else if (inVehicle) {
+      this.btnGas.querySelector('.pedal-label')!.textContent = 'ACEL';
+      this.btnBrake.classList.remove('hidden');
+      this.btnBrake.querySelector('.pedal-label')!.textContent = 'FRENO';
+      this.btnDrift.querySelector('.pedal-label')!.textContent = 'DRIFT';
+      this.btnEnter.textContent = 'BAJAR';
+    } else {
+      this.btnGas.querySelector('.pedal-label')!.textContent = 'CORRER';
+      this.btnBrake.classList.add('hidden');
+      this.btnDrift.querySelector('.pedal-label')!.textContent = 'SALTAR';
+      this.btnEnter.textContent = 'COCHE';
+    }
+  }
+}

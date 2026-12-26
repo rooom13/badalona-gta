@@ -1,0 +1,151 @@
+import * as THREE from 'three';
+import { ElevationService } from '../world/ElevationService';
+
+export interface DroneInput {
+  forward: number; // -1..1
+  right: number; // -1..1
+  up: number; // -1..1
+  turbo: boolean;
+  yaw: number;
+  pitch: number;
+}
+
+/**
+ * Smooth 6-DOF Free-Fly Quadcopter Drone for exploring all 52.1 km² of Badalona,
+ * Santa Coloma, Sant Adrià, and Montgat from street level up to 380m altitude.
+ */
+export class Drone {
+  public readonly root = new THREE.Group();
+  private readonly bodyGroup = new THREE.Group();
+  private readonly rotors: THREE.Mesh[] = [];
+
+  public position = new THREE.Vector3();
+  public velocity = new THREE.Vector3();
+  public yaw = 0;
+  public pitch = -0.18;
+  public speed = 0;
+  public altitudeAGL = 0;
+
+  constructor() {
+    this.root.add(this.bodyGroup);
+    this.buildMesh();
+    this.root.visible = false;
+  }
+
+  private buildMesh() {
+    const carbonMat = new THREE.MeshStandardMaterial({
+      color: '#1e293b',
+      roughness: 0.35,
+      metalness: 0.7,
+    });
+    const rotorMat = new THREE.MeshStandardMaterial({
+      color: '#94a3b8',
+      transparent: true,
+      opacity: 0.65,
+      roughness: 0.3,
+    });
+    const frontLedMat = new THREE.MeshStandardMaterial({
+      color: '#22c55e',
+      emissive: new THREE.Color('#22c55e'),
+      emissiveIntensity: 2.8,
+    });
+    const rearLedMat = new THREE.MeshStandardMaterial({
+      color: '#ef4444',
+      emissive: new THREE.Color('#ef4444'),
+      emissiveIntensity: 2.8,
+    });
+
+    // Central fuselage + camera gimbal
+    const core = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.14, 0.56), carbonMat);
+    this.bodyGroup.add(core);
+    const gimbal = new THREE.Mesh(new THREE.SphereGeometry(0.09, 8, 8), carbonMat);
+    gimbal.position.set(0, -0.1, -0.22);
+    this.bodyGroup.add(gimbal);
+
+    // X-arms + 4 spinning rotors + LED nav lights
+    const armCoords: [number, number, boolean][] = [
+      [-0.45, -0.45, true],
+      [0.45, -0.45, true],
+      [-0.45, 0.45, false],
+      [0.45, 0.45, false],
+    ];
+    const rotorGeo = new THREE.CylinderGeometry(0.24, 0.24, 0.02, 10);
+    const ledGeo = new THREE.SphereGeometry(0.045, 6, 6);
+
+    for (const [ax, az, isFront] of armCoords) {
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.05, 0.68), carbonMat);
+      arm.position.set(ax * 0.5, 0, az * 0.5);
+      arm.rotation.y = Math.atan2(ax, az);
+      this.bodyGroup.add(arm);
+
+      const rotor = new THREE.Mesh(rotorGeo, rotorMat);
+      rotor.position.set(ax, 0.07, az);
+      this.bodyGroup.add(rotor);
+      this.rotors.push(rotor);
+
+      const led = new THREE.Mesh(ledGeo, isFront ? frontLedMat : rearLedMat);
+      led.position.set(ax, -0.04, az);
+      this.bodyGroup.add(led);
+    }
+  }
+
+  public launchFrom(x: number, y: number, z: number, heading: number) {
+    this.position.set(x, y + 8, z);
+    this.velocity.set(0, 0, 0);
+    this.yaw = heading;
+    this.pitch = -0.22;
+    this.root.position.copy(this.position);
+    this.root.rotation.set(0, this.yaw, 0);
+    this.root.visible = true;
+  }
+
+  public update(dt: number, input: DroneInput, elevation: ElevationService) {
+    const clampedDt = Math.min(dt, 0.05);
+    this.yaw = input.yaw;
+    this.pitch = input.pitch;
+
+    const maxSpeed = input.turbo ? 115 : 36; // ~130 km/h normal, ~414 km/h turbo!
+    const vertSpeed = input.turbo ? 55 : 20;
+
+    // Horizontal movement along drone yaw
+    const fx = -Math.sin(this.yaw);
+    const fz = -Math.cos(this.yaw);
+    const rx = Math.cos(this.yaw);
+    const rz = -Math.sin(this.yaw);
+
+    const targetVx = (fx * input.forward + rx * input.right) * maxSpeed;
+    const targetVz = (fz * input.forward + rz * input.right) * maxSpeed;
+    const targetVy = input.up * vertSpeed;
+
+    const smoothing = Math.min(1, clampedDt * 6.5);
+    this.velocity.x = THREE.MathUtils.lerp(this.velocity.x, targetVx, smoothing);
+    this.velocity.y = THREE.MathUtils.lerp(this.velocity.y, targetVy, smoothing);
+    this.velocity.z = THREE.MathUtils.lerp(this.velocity.z, targetVz, smoothing);
+
+    this.position.addScaledVector(this.velocity, clampedDt);
+
+    // Clamp within metropolitan bounds & safe height floor/ceiling
+    const bounds = elevation.getBounds();
+    this.position.x = THREE.MathUtils.clamp(this.position.x, bounds.minX + 40, bounds.maxX - 40);
+    this.position.z = THREE.MathUtils.clamp(this.position.z, bounds.minZ + 40, bounds.maxZ - 40);
+
+    const groundY = elevation.getHeight(this.position.x, this.position.z) + 1.4;
+    this.position.y = THREE.MathUtils.clamp(this.position.y, groundY, 420);
+    this.altitudeAGL = Math.max(0, this.position.y - groundY);
+    this.speed = this.velocity.length();
+
+    // Update visual drone pose & tilt into flight direction
+    this.root.position.copy(this.position);
+    this.root.rotation.y = this.yaw;
+
+    const localFwdV = this.velocity.x * fx + this.velocity.z * fz;
+    const localRightV = this.velocity.x * rx + this.velocity.z * rz;
+    this.bodyGroup.rotation.x = THREE.MathUtils.clamp(-localFwdV * 0.012, -0.42, 0.42);
+    this.bodyGroup.rotation.z = THREE.MathUtils.clamp(-localRightV * 0.012, -0.42, 0.42);
+
+    // Spin rotors fast
+    for (let i = 0; i < this.rotors.length; i++) {
+      this.rotors[i].rotation.y += clampedDt * (i % 2 === 0 ? 38 : -38);
+    }
+  }
+}
