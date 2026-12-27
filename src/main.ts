@@ -17,88 +17,9 @@ import { TrafficSystem } from './entities/TrafficSystem';
 import { SoundEngine } from './audio/SoundEngine';
 import { HUD } from './ui/HUD';
 import { MobileControls } from './ui/MobileControls';
+import { ParticleSystem } from './effects/ParticleSystem';
+import { TELEPORT_SPOTS } from './data/TeleportSpots';
 
-// 10 verified metropolitan landmarks across Badalona, Santa Coloma, Sant Adrià & Montgat
-// (Origin: 41.44425, 2.23350 — exact user bbox 41.4139..41.4746, 2.1873..2.2797)
-const TELEPORT_SPOTS: Record<string, TeleportLocation> = {
-  marti_pujol_dalt: {
-    id: 'marti_pujol_dalt',
-    label: "Pompeu Fabra · Av. Martí Pujol (hacia el mar)",
-    x: 1083.8,
-    z: -439.2,
-    heading: -2.523,
-  },
-  badalona_centre: {
-    id: 'badalona_centre',
-    label: 'Badalona Centre · Plaça de la Vila / Rambla',
-    x: 1176.6,
-    z: -635.6,
-    heading: -0.75,
-  },
-  pont_petroli: {
-    id: 'pont_petroli',
-    label: 'Pont del Petroli & Platja (Badalona)',
-    x: 1030.0,
-    z: 270.0,
-    heading: -2.4,
-  },
-  port_badalona: {
-    id: 'port_badalona',
-    label: 'Port de Badalona (Marina)',
-    x: 687.6,
-    z: 1099.8,
-    heading: 0.65,
-  },
-  olimpic_c31: {
-    id: 'olimpic_c31',
-    label: 'Palau Olímpic / C-31 Gorg',
-    x: -113.5,
-    z: 204.8,
-    heading: -0.6,
-  },
-  ca_larnus_b20: {
-    id: 'ca_larnus_b20',
-    label: "Parc de Ca l'Arnús / Dalt la Vila",
-    x: 1662.2,
-    z: -1354.8,
-    heading: 2.5,
-  },
-  tres_xemeneies: {
-    id: 'tres_xemeneies',
-    label: 'Les Tres Xemeneies (Sant Adrià)',
-    x: 20.0,
-    z: 1840.0,
-    heading: -1.1,
-  },
-  sant_adria_besos: {
-    id: 'sant_adria_besos',
-    label: 'Sant Adrià · Pont del Riu Besòs',
-    x: -1268.4,
-    z: 1519.5,
-    heading: -0.9,
-  },
-  santa_coloma_centre: {
-    id: 'santa_coloma_centre',
-    label: 'Santa Coloma de Gramenet · Centre',
-    x: -2107.0,
-    z: -826.0,
-    heading: 1.2,
-  },
-  can_zam_b20: {
-    id: 'can_zam_b20',
-    label: 'Parc de Can Zam / B-20 Ronda de Dalt',
-    x: -2995.7,
-    z: -1308.0,
-    heading: -1.4,
-  },
-  montgat_tunel: {
-    id: 'montgat_tunel',
-    label: 'Estació & Túnel de Montgat · N-II',
-    x: 3221.8,
-    z: -2085.0,
-    heading: 2.3,
-  },
-};
 
 class BadalonaGame {
   private canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
@@ -150,31 +71,8 @@ class BadalonaGame {
   private hasPrevCamTarget = false;
   private cameraShake = 0;
 
-  private smokePool: { mesh: THREE.Mesh; life: number; vx: number; vy: number; vz: number }[] = [];
-  private sparkPool: {
-    mesh: THREE.Mesh;
-    mat: THREE.MeshBasicMaterial;
-    life: number;
-    maxLife: number;
-    vx: number;
-    vy: number;
-    vz: number;
-  }[] = [];
-  private glassShardPool: {
-    mesh: THREE.Mesh;
-    mat: THREE.MeshPhysicalMaterial;
-    life: number;
-    maxLife: number;
-    vx: number;
-    vy: number;
-    vz: number;
-    rvx: number;
-    rvy: number;
-    rvz: number;
-  }[] = [];
-  private sparkFlashLight!: THREE.PointLight;
-  private sparkFlashLife = 0;
   private smokeTimer = 0;
+  private particles!: ParticleSystem;
   private clock = new THREE.Clock();
   private smoothFps = 60;
 
@@ -199,9 +97,7 @@ class BadalonaGame {
     );
 
     this.setupLighting();
-    this.setupSmokePool();
-    this.setupSparkPool();
-    this.setupGlassShardPool();
+    this.particles = new ParticleSystem(this.scene);
     this.mobile = new MobileControls({
       onShiftDown: () => {
         if (this.inVehicle && !this.inDrone && this.activeVehicle) this.activeVehicle.shiftDown();
@@ -247,178 +143,6 @@ class BadalonaGame {
     this.sunLight.shadow.bias = -0.0006;
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
-  }
-
-  private setupSmokePool() {
-    const geo = new THREE.SphereGeometry(0.45, 6, 6);
-    for (let i = 0; i < 36; i++) {
-      const mat = new THREE.MeshBasicMaterial({
-        color: '#e2e8f0',
-        transparent: true,
-        opacity: 0,
-        depthWrite: false,
-      });
-      const mesh = new THREE.Mesh(geo, mat);
-      mesh.visible = false;
-      this.scene.add(mesh);
-      this.smokePool.push({ mesh, life: 0, vx: 0, vy: 0, vz: 0 });
-    }
-  }
-
-  private spawnSmoke(x: number, y: number, z: number) {
-    const p = this.smokePool.find((s) => s.life <= 0);
-    if (!p) return;
-    p.life = 0.65;
-    p.mesh.visible = true;
-    p.mesh.position.set(x, y + 0.2, z);
-    p.mesh.scale.setScalar(0.6);
-    p.vx = (Math.random() - 0.5) * 1.2;
-    p.vy = 1.2 + Math.random() * 0.9;
-    p.vz = (Math.random() - 0.5) * 1.2;
-  }
-
-  private setupSparkPool() {
-    const geo = new THREE.BoxGeometry(0.035, 0.035, 0.34);
-    for (let i = 0; i < 96; i++) {
-      const mat = new THREE.MeshBasicMaterial({
-        color: '#fef08a',
-        transparent: true,
-        opacity: 1,
-      });
-      const mesh = new THREE.Mesh(geo, mat);
-      mesh.visible = false;
-      this.scene.add(mesh);
-      this.sparkPool.push({ mesh, mat, life: 0, maxLife: 0.4, vx: 0, vy: 0, vz: 0 });
-    }
-    this.sparkFlashLight = new THREE.PointLight('#ffaa33', 0, 12, 1.8);
-    this.scene.add(this.sparkFlashLight);
-  }
-
-  private spawnCollisionSparks(
-    point: THREE.Vector3,
-    normal: THREE.Vector3,
-    intensity: number,
-    countOverride?: number,
-    trailVelX = 0,
-    trailVelZ = 0
-  ) {
-    const count = countOverride ?? Math.round(10 + intensity * 18);
-    this.sparkFlashLight.position.copy(point);
-    this.sparkFlashLight.intensity = 14 * intensity;
-    this.sparkFlashLife = 0.14;
-
-    let spawned = 0;
-    for (const s of this.sparkPool) {
-      if (s.life > 0) continue;
-      const maxLife = 0.22 + Math.random() * 0.32;
-      s.life = maxLife;
-      s.maxLife = maxLife;
-      s.mesh.visible = true;
-      s.mesh.position.set(
-        point.x + (Math.random() - 0.5) * 0.24,
-        point.y + (Math.random() - 0.5) * 0.22,
-        point.z + (Math.random() - 0.5) * 0.24
-      );
-      const speed = (5.0 + Math.random() * 8.5) * (0.6 + intensity * 0.7);
-      s.vx = (normal.x + (Math.random() - 0.5) * 1.1) * speed - trailVelX * 0.45;
-      s.vy = (0.35 + Math.random() * 0.95) * speed * 0.6;
-      s.vz = (normal.z + (Math.random() - 0.5) * 1.1) * speed - trailVelZ * 0.45;
-      s.mat.color.setHex(Math.random() > 0.35 ? 0xfef08a : 0xff7b00);
-      s.mat.opacity = 1;
-      spawned++;
-      if (spawned >= count) break;
-    }
-  }
-
-  private setupGlassShardPool() {
-    // Crisp flat triangular tempered-glass shard geometry
-    const geo = new THREE.ConeGeometry(0.11, 0.018, 3);
-    for (let i = 0; i < 140; i++) {
-      const mat = new THREE.MeshPhysicalMaterial({
-        color: i % 3 === 0 ? '#ffffff' : '#c8eeff',
-        emissive: new THREE.Color('#bae6fd'),
-        emissiveIntensity: 0.28,
-        transparent: true,
-        opacity: 0.82,
-        roughness: 0.05,
-        metalness: 0.15,
-        clearcoat: 1.0,
-        side: THREE.DoubleSide,
-      });
-      const mesh = new THREE.Mesh(geo, mat);
-      mesh.visible = false;
-      this.scene.add(mesh);
-      this.glassShardPool.push({
-        mesh,
-        mat,
-        life: 0,
-        maxLife: 2.2,
-        vx: 0,
-        vy: 0,
-        vz: 0,
-        rvx: 0,
-        rvy: 0,
-        rvz: 0,
-      });
-    }
-  }
-
-  private spawnGlassShards(
-    stopPos: THREE.Vector3,
-    stopRotY: number,
-    carVelX: number,
-    carVelZ: number,
-    intensity: number
-  ) {
-    const cosR = Math.cos(stopRotY);
-    const sinR = Math.sin(stopRotY);
-    const targetCount = Math.min(95, Math.round(52 + intensity * 34));
-    let spawned = 0;
-
-    for (const sh of this.glassShardPool) {
-      if (sh.life > 0) continue;
-      const maxLife = 1.6 + Math.random() * 1.1;
-      sh.life = maxLife;
-      sh.maxLife = maxLife;
-      sh.mesh.visible = true;
-
-      // Distribute shards across the 3 rear glass panes (lz = -0.62) and 2 side windscreens (lx = +-1.60)
-      let lx: number;
-      let lz: number;
-      if (Math.random() < 0.64) {
-        lx = (Math.random() - 0.5) * 3.1;
-        lz = -0.62 + (Math.random() - 0.5) * 0.08;
-      } else {
-        lx = Math.random() < 0.5 ? -1.60 : 1.60;
-        lz = -0.58 + Math.random() * 1.0;
-      }
-      const ly = 0.22 + Math.random() * 2.18;
-
-      const wx = stopPos.x + lx * cosR + lz * sinR;
-      const wz = stopPos.z - lx * sinR + lz * cosR;
-      sh.mesh.position.set(wx, stopPos.y + ly, wz);
-      sh.mesh.rotation.set(
-        Math.random() * Math.PI * 2,
-        Math.random() * Math.PI * 2,
-        Math.random() * Math.PI * 2
-      );
-      const sc = 0.55 + Math.random() * 1.35;
-      sh.mesh.scale.set(sc, 1, sc * (0.65 + Math.random() * 0.8));
-
-      const burst = (1.8 + Math.random() * 4.8) * (0.65 + intensity * 0.45);
-      const ang = Math.random() * Math.PI * 2;
-      sh.vx = carVelX * (0.35 + Math.random() * 0.35) + Math.cos(ang) * burst;
-      sh.vy = 0.8 + Math.random() * 3.6;
-      sh.vz = carVelZ * (0.35 + Math.random() * 0.35) + Math.sin(ang) * burst;
-
-      sh.rvx = (Math.random() - 0.5) * 22;
-      sh.rvy = (Math.random() - 0.5) * 22;
-      sh.rvz = (Math.random() - 0.5) * 22;
-      sh.mat.opacity = 0.86;
-
-      spawned++;
-      if (spawned >= targetCount) break;
-    }
   }
 
   private updateProgress(pct: number, text: string) {
@@ -615,13 +339,13 @@ class BadalonaGame {
         const ci = this.activeVehicle.crashIntensity;
         this.sound.playCrash(ci);
         this.cameraShake = Math.min(1.0, Math.max(this.cameraShake, ci * 0.85));
-        this.spawnCollisionSparks(
+        this.particles.spawnCollisionSparks(
           this.activeVehicle.crashPoint,
           this.activeVehicle.crashNormal,
           ci
         );
         for (let k = 0; k < 3; k++) {
-          this.spawnSmoke(
+          this.particles.spawnSmoke(
             this.activeVehicle.crashPoint.x + (Math.random() - 0.5) * 0.8,
             this.activeVehicle.crashPoint.y,
             this.activeVehicle.crashPoint.z + (Math.random() - 0.5) * 0.8
@@ -1055,13 +779,13 @@ class BadalonaGame {
         const ci = this.activeVehicle.crashIntensity;
         this.sound.playCrash(ci);
         this.cameraShake = Math.min(1.0, Math.max(this.cameraShake, ci * 0.85));
-        this.spawnCollisionSparks(
+        this.particles.spawnCollisionSparks(
           this.activeVehicle.crashPoint,
           this.activeVehicle.crashNormal,
           ci
         );
         for (let k = 0; k < 3; k++) {
-          this.spawnSmoke(
+          this.particles.spawnSmoke(
             this.activeVehicle.crashPoint.x + (Math.random() - 0.5) * 0.8,
             this.activeVehicle.crashPoint.y,
             this.activeVehicle.crashPoint.z + (Math.random() - 0.5) * 0.8
@@ -1120,10 +844,10 @@ class BadalonaGame {
           const shakeAmt = Math.min(1.4, strength * 0.95);
           this.cameraShake = Math.max(this.cameraShake, shakeAmt);
           const sparkCount = Math.round(3 + strength * 22);
-          this.spawnCollisionSparks(hitPos, hitNormal, Math.min(1.2, strength), sparkCount);
+          this.particles.spawnCollisionSparks(hitPos, hitNormal, Math.min(1.2, strength), sparkCount);
           const smokeCount = strength > 0.7 ? 4 : 1;
           for (let k = 0; k < smokeCount; k++) {
-            this.spawnSmoke(
+            this.particles.spawnSmoke(
               hitPos.x + (Math.random() - 0.5) * 1.1,
               hitPos.y + 0.2,
               hitPos.z + (Math.random() - 0.5) * 1.1
@@ -1132,7 +856,7 @@ class BadalonaGame {
         },
         (wallStrength, wallPos) => {
           this.sound.playContainerCrash(wallStrength * 0.75);
-          this.spawnSmoke(wallPos.x, wallPos.y, wallPos.z);
+          this.particles.spawnSmoke(wallPos.x, wallPos.y, wallPos.z);
         }
       );
 
@@ -1146,7 +870,7 @@ class BadalonaGame {
         (glassIntensity, stopPos, stopRotY) => {
           if (!this.activeVehicle) return;
           this.sound.playGlassShatter(glassIntensity);
-          this.spawnGlassShards(
+          this.particles.spawnGlassShards(
             stopPos,
             stopRotY,
             this.activeVehicle.velX,
@@ -1159,7 +883,7 @@ class BadalonaGame {
           this.activeVehicle.applyObstacleImpact(strength * 0.72, hitPos);
           if (strength > 0.2) {
             this.sound.playCrash(Math.min(0.85, strength * 0.7));
-            this.spawnCollisionSparks(
+            this.particles.spawnCollisionSparks(
               hitPos,
               hitNormal,
               Math.min(1.0, strength),
@@ -1179,15 +903,15 @@ class BadalonaGame {
             // Single rear tire on the motorcycle -> single centered smoke column!
             const bx = v.position.x + Math.sin(v.heading) * 0.72;
             const bz = v.position.z + Math.cos(v.heading) * 0.72;
-            this.spawnSmoke(bx, v.position.y, bz);
+            this.particles.spawnSmoke(bx, v.position.y, bz);
           } else {
             const rx = Math.cos(v.heading) * 0.85;
             const rz = -Math.sin(v.heading) * 0.85;
             const bx = v.position.x + Math.sin(v.heading) * 1.45;
             const bz = v.position.z + Math.cos(v.heading) * 1.45;
             // Dual rear tire drift smoke!
-            this.spawnSmoke(bx + rx, v.position.y, bz + rz);
-            this.spawnSmoke(bx - rx, v.position.y, bz - rz);
+            this.particles.spawnSmoke(bx + rx, v.position.y, bz + rz);
+            this.particles.spawnSmoke(bx - rx, v.position.y, bz - rz);
           }
         }
       }
@@ -1210,13 +934,13 @@ class BadalonaGame {
         const ci = this.activeVehicle.crashIntensity;
         this.sound.playCrash(ci);
         this.cameraShake = Math.min(1.0, Math.max(this.cameraShake, ci * 0.85));
-        this.spawnCollisionSparks(
+        this.particles.spawnCollisionSparks(
           this.activeVehicle.crashPoint,
           this.activeVehicle.crashNormal,
           ci
         );
         for (let k = 0; k < 3; k++) {
-          this.spawnSmoke(
+          this.particles.spawnSmoke(
             this.activeVehicle.crashPoint.x + (Math.random() - 0.5) * 0.8,
             this.activeVehicle.crashPoint.y,
             this.activeVehicle.crashPoint.z + (Math.random() - 0.5) * 0.8
@@ -1237,7 +961,7 @@ class BadalonaGame {
       if (this.activeVehicle && this.activeVehicle.scraping) {
         const si = this.activeVehicle.scrapeIntensity;
         const perFrame = Math.max(2, Math.round(2 + si * 3));
-        this.spawnCollisionSparks(
+        this.particles.spawnCollisionSparks(
           this.activeVehicle.crashPoint,
           this.activeVehicle.crashNormal,
           si,
@@ -1286,13 +1010,13 @@ class BadalonaGame {
         const ci = this.activeVehicle.crashIntensity;
         this.sound.playCrash(ci);
         this.cameraShake = Math.min(1.0, Math.max(this.cameraShake, ci * 0.85));
-        this.spawnCollisionSparks(
+        this.particles.spawnCollisionSparks(
           this.activeVehicle.crashPoint,
           this.activeVehicle.crashNormal,
           ci
         );
         for (let k = 0; k < 3; k++) {
-          this.spawnSmoke(
+          this.particles.spawnSmoke(
             this.activeVehicle.crashPoint.x + (Math.random() - 0.5) * 0.8,
             this.activeVehicle.crashPoint.y,
             this.activeVehicle.crashPoint.z + (Math.random() - 0.5) * 0.8
@@ -1330,91 +1054,7 @@ class BadalonaGame {
 
     this.traffic.update(dt, this.elevation, focusPos);
 
-    for (const p of this.smokePool) {
-      if (p.life <= 0) continue;
-      p.life -= dt;
-      if (p.life <= 0) {
-        p.mesh.visible = false;
-        continue;
-      }
-      p.mesh.position.x += p.vx * dt;
-      p.mesh.position.y += p.vy * dt;
-      p.mesh.position.z += p.vz * dt;
-      p.mesh.scale.addScalar(dt * 1.8);
-      (p.mesh.material as THREE.MeshBasicMaterial).opacity = (p.life / 0.65) * 0.42;
-    }
-
-    // Update glowing 3D collision sparks (ballistic arcs + ground bounce + orange fade!)
-    if (this.sparkFlashLife > 0) {
-      this.sparkFlashLife = Math.max(0, this.sparkFlashLife - dt);
-      this.sparkFlashLight.intensity = (this.sparkFlashLife / 0.14) * 14;
-    }
-    for (const s of this.sparkPool) {
-      if (s.life <= 0) continue;
-      s.life -= dt;
-      if (s.life <= 0) {
-        s.mesh.visible = false;
-        continue;
-      }
-      s.vy -= 18.0 * dt;
-      s.mesh.position.x += s.vx * dt;
-      s.mesh.position.y += s.vy * dt;
-      s.mesh.position.z += s.vz * dt;
-      const groundY = this.elevation.getHeight(s.mesh.position.x, s.mesh.position.z) + 0.52;
-      if (s.mesh.position.y < groundY) {
-        s.mesh.position.y = groundY;
-        s.vy = Math.abs(s.vy) * 0.42;
-        s.vx *= 0.72;
-        s.vz *= 0.72;
-      }
-      // Orient spark streak along its travel vector
-      s.mesh.lookAt(
-        s.mesh.position.x + s.vx,
-        s.mesh.position.y + s.vy,
-        s.mesh.position.z + s.vz
-      );
-      const frac = s.life / s.maxLife;
-      s.mat.opacity = frac;
-      s.mesh.scale.set(1, 1, 0.5 + frac * 0.9);
-    }
-
-    // Update glittering 3D shattered glass shards from broken bus shelters
-    for (const sh of this.glassShardPool) {
-      if (sh.life <= 0) continue;
-      sh.life -= dt;
-      if (sh.life <= 0) {
-        sh.mesh.visible = false;
-        continue;
-      }
-      sh.vy -= 19.5 * dt;
-      sh.mesh.position.x += sh.vx * dt;
-      sh.mesh.position.y += sh.vy * dt;
-      sh.mesh.position.z += sh.vz * dt;
-      sh.mesh.rotation.x += sh.rvx * dt;
-      sh.mesh.rotation.y += sh.rvy * dt;
-      sh.mesh.rotation.z += sh.rvz * dt;
-
-      const groundY = this.elevation.getHeight(sh.mesh.position.x, sh.mesh.position.z) + 0.54;
-      if (sh.mesh.position.y <= groundY) {
-        sh.mesh.position.y = groundY;
-        if (sh.vy < -1.1) {
-          sh.vy = -sh.vy * 0.34;
-        } else {
-          sh.vy = 0;
-          sh.mesh.rotation.x = THREE.MathUtils.lerp(sh.mesh.rotation.x, 0, Math.min(1, dt * 10));
-          sh.mesh.rotation.z = THREE.MathUtils.lerp(sh.mesh.rotation.z, 0, Math.min(1, dt * 10));
-        }
-        const damp = Math.exp(-8.5 * dt);
-        sh.vx *= damp;
-        sh.vz *= damp;
-        sh.rvx *= damp;
-        sh.rvy *= damp;
-        sh.rvz *= damp;
-      }
-      if (sh.life < 0.45) {
-        sh.mat.opacity = (sh.life / 0.45) * 0.85;
-      }
-    }
+    this.particles.update(dt, this.elevation);
 
     const sunDir =
       ((this.sunLight as unknown as { userData: { dir?: THREE.Vector3 } }).userData.dir) ||

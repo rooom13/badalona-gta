@@ -798,6 +798,18 @@ kbd {
   color: #fecaca;
 }
 
+.touch-chip.tilt-on {
+  background: rgba(14, 165, 233, 0.34);
+  border-color: rgba(56, 189, 248, 0.95);
+  color: #e0f2fe;
+  box-shadow: 0 0 12px rgba(56, 189, 248, 0.38);
+}
+
+.touch-wheel-zone.tilt-mode {
+  border-color: rgba(56, 189, 248, 0.55);
+  box-shadow: 0 0 18px rgba(56, 189, 248, 0.22);
+}
+
 .touch-chip.chip-gear {
   min-width: 52px;
   color: #fbbf24;

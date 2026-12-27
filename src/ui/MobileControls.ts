@@ -38,6 +38,7 @@ export class MobileControls {
   private rootEl = document.getElementById('mobile-controls')!;
   private wheelZone = document.getElementById('touch-wheel-zone')!;
   private wheelSvg = document.getElementById('touch-wheel-svg')!;
+  private wheelHintEl = this.wheelZone.querySelector('.touch-wheel-hint') as HTMLElement;
   private btnGas = document.getElementById('touch-gas')!;
   private gasFillEl = document.getElementById('touch-gas-fill')!;
   private gasPctEl = document.getElementById('touch-gas-pct')!;
@@ -45,6 +46,7 @@ export class MobileControls {
   private btnDrift = document.getElementById('touch-drift')!;
   private btnGearDown = document.getElementById('touch-gear-down')!;
   private btnGearUp = document.getElementById('touch-gear-up')!;
+  private btnTilt = document.getElementById('touch-tilt')!;
   private btnSport = document.getElementById('touch-sport')!;
   private btnEnter = document.getElementById('touch-enter')!;
   private btnFlip = document.getElementById('touch-flip')!;
@@ -54,6 +56,11 @@ export class MobileControls {
   private wheelCenterX = 0;
   private wheelCenterY = 0;
   private lastGasTapTime = 0;
+  private tiltEnabled = false;
+  private tiltListenerBound = false;
+  private tiltNeutralDeg: number | null = null;
+  private tiltTargetSteer = 0;
+  private tiltEventReceived = false;
   private callbacks: MobileControlCallbacks;
 
   constructor(callbacks: MobileControlCallbacks) {
@@ -106,10 +113,12 @@ export class MobileControls {
 
     const releaseWheel = () => {
       this.wheelPointerId = null;
-      this.state.steer = 0;
       this.state.moveY = 0;
       this.wheelZone.classList.remove('grabbing');
-      this.wheelSvg.style.transform = 'rotate(0deg)';
+      if (!this.tiltEnabled) {
+        this.state.steer = 0;
+        this.wheelSvg.style.transform = 'rotate(0deg)';
+      }
     };
 
     this.wheelZone.addEventListener('pointerdown', (e) => {
@@ -250,6 +259,141 @@ export class MobileControls {
     bindTap(this.btnEnter, () => this.callbacks.onToggleEnterExit());
     bindTap(this.btnFlip, () => this.callbacks.onResetUpright());
     bindTap(this.btnCam, () => this.callbacks.onCycleCamera());
+
+    // Bind 'click' directly so iOS 13+ Safari grants DeviceOrientationEvent.requestPermission()!
+    this.btnTilt.addEventListener('click', (e) => {
+      e.preventDefault();
+      this.callbacks.onUnlockAudio();
+      void this.toggleTiltSteering();
+    });
+  }
+
+  /**
+   * Computes screen-orientation-corrected horizontal steering angle (in degrees, + = steer LEFT, - = steer RIGHT)
+   * across Portrait (0°), Landscape-Left (90°), Landscape-Right (270°/-90°), and Upside-Down (180°).
+   */
+  private extractScreenTiltDeg(beta: number, gamma: number): number {
+    const scrAngle =
+      typeof screen !== 'undefined' && screen.orientation && typeof screen.orientation.angle === 'number'
+        ? screen.orientation.angle
+        : typeof (window as unknown as { orientation?: number }).orientation === 'number'
+          ? ((window as unknown as { orientation: number }).orientation + 360) % 360
+          : window.innerWidth > window.innerHeight
+            ? 90
+            : 0;
+
+    if (scrAngle === 90) {
+      // Landscape-Primary (top of phone in LEFT hand): lowering left hand => beta < 0 => steer LEFT (+)
+      return -beta;
+    }
+    if (scrAngle === 270 || scrAngle === -90) {
+      // Landscape-Secondary (top of phone in RIGHT hand): raising right hand => beta > 0 => steer LEFT (+)
+      return beta;
+    }
+    if (scrAngle === 180) {
+      return gamma;
+    }
+    // Portrait (0°): tilting left => gamma < 0 => steer LEFT (+)
+    return -gamma;
+  }
+
+  private handleDeviceOrientation = (e: DeviceOrientationEvent) => {
+    if (!this.tiltEnabled || e.beta === null || e.gamma === null) return;
+    this.tiltEventReceived = true;
+
+    const rawDeg = this.extractScreenTiltDeg(e.beta, e.gamma);
+    if (this.tiltNeutralDeg === null) {
+      // Auto-calibrate neutral holding angle on activation (clamped to +/-12 deg so extreme tilt doesn't skew center)
+      this.tiltNeutralDeg = Math.max(-12, Math.min(12, rawDeg));
+    }
+
+    const deltaDeg = rawDeg - this.tiltNeutralDeg;
+    const deadzone = 2.0;
+    const maxTiltDeg = 27.0;
+
+    if (Math.abs(deltaDeg) <= deadzone) {
+      this.tiltTargetSteer = 0;
+    } else {
+      const sign = Math.sign(deltaDeg);
+      const norm = Math.min(1, (Math.abs(deltaDeg) - deadzone) / (maxTiltDeg - deadzone));
+      // Slight progressive curve (1.16) keeps 300-400 km/h straightaways steady while giving full cornering lock!
+      this.tiltTargetSteer = sign * Math.pow(norm, 1.16);
+    }
+
+    // If user isn't overriding with thumb on the virtual wheel, smoothly filter gyroscope steering
+    if (this.wheelPointerId === null) {
+      this.state.steer = this.state.steer + (this.tiltTargetSteer - this.state.steer) * 0.36;
+      if (Math.abs(this.state.steer) < 0.015) this.state.steer = 0;
+      this.wheelSvg.style.transform = `rotate(${(-this.state.steer * 130).toFixed(1)}deg)`;
+    }
+  };
+
+  private async toggleTiltSteering() {
+    if (this.tiltEnabled) {
+      this.disableTiltSteering('◀ VOLANTE ▶');
+      return;
+    }
+
+    if (typeof window.DeviceOrientationEvent === 'undefined') {
+      if (this.wheelHintEl) this.wheelHintEl.textContent = '⚠️ SIN GIROSCOPIO';
+      return;
+    }
+
+    // iOS 13+ requires explicit permission call inside user click handler
+    const DevOrient = window.DeviceOrientationEvent as unknown as {
+      requestPermission?: () => Promise<'granted' | 'denied'>;
+    };
+    if (typeof DevOrient.requestPermission === 'function') {
+      try {
+        const perm = await DevOrient.requestPermission();
+        if (perm !== 'granted') {
+          if (this.wheelHintEl) this.wheelHintEl.textContent = '⚠️ PERMISO DENEGADO';
+          return;
+        }
+      } catch {
+        if (this.wheelHintEl) this.wheelHintEl.textContent = '⚠️ REQUIERE HTTPS';
+        return;
+      }
+    }
+
+    this.tiltEnabled = true;
+    this.tiltNeutralDeg = null;
+    this.tiltTargetSteer = 0;
+    this.tiltEventReceived = false;
+    this.btnTilt.classList.add('tilt-on');
+    this.btnTilt.textContent = '📱 GIRO ON';
+    this.wheelZone.classList.add('tilt-mode');
+    if (this.wheelHintEl) this.wheelHintEl.textContent = '📱 INCLINA EL MÓVIL';
+
+    if (!this.tiltListenerBound) {
+      window.addEventListener('deviceorientation', this.handleDeviceOrientation, true);
+      window.addEventListener('orientationchange', () => {
+        this.tiltNeutralDeg = null; // Re-zero neutral steering angle on portrait/landscape flip
+      });
+      this.tiltListenerBound = true;
+    }
+
+    // Detect if mobile browser blocked sensor events (e.g. plain HTTP LAN instead of HTTPS)
+    window.setTimeout(() => {
+      if (this.tiltEnabled && !this.tiltEventReceived) {
+        const msg = !window.isSecureContext ? '⚠️ GIRO PIDE HTTPS' : '⚠️ SIN SENSOR GIRO';
+        this.disableTiltSteering(msg);
+      }
+    }, 900);
+  }
+
+  private disableTiltSteering(hintText: string) {
+    this.tiltEnabled = false;
+    this.tiltNeutralDeg = null;
+    this.tiltTargetSteer = 0;
+    this.btnTilt.classList.remove('tilt-on');
+    this.btnTilt.textContent = '📱 GIRO';
+    this.wheelZone.classList.remove('tilt-mode');
+    if (this.wheelHintEl) this.wheelHintEl.textContent = hintText;
+    if (this.wheelPointerId === null) {
+      this.state.steer = 0;
+      this.wheelSvg.style.transform = 'rotate(0deg)';
+    }
   }
 
   public syncMode(inVehicle: boolean, inDrone: boolean, sportMode: boolean, flipped: boolean) {
