@@ -76,6 +76,11 @@ export function buildMotoMesh(this: Vehicle, customColor?: string) {
     emissive: new THREE.Color('#ff1e1e'),
     emissiveIntensity: 0.55,
   });
+  this.reverseLightMat = new THREE.MeshStandardMaterial({
+    color: '#e2e8f0',
+    emissive: new THREE.Color('#ffffff'),
+    emissiveIntensity: 0.08,
+  });
 
   const extrudeMotoProfile = (shape: THREE.Shape, width: number, bevel = 0.032) => {
     const innerW = Math.max(0.03, width - bevel * 2);
@@ -217,9 +222,26 @@ export function buildMotoMesh(this: Vehicle, customColor?: string) {
   this.bodyTiltGroup.add(spot);
   this.spotLights.push(spot);
 
-  const tailLight = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.036, 0.06), this.brakeLightMat);
-  tailLight.position.set(0, 0.91, 0.83);
-  this.bodyTiltGroup.add(tailLight);
+  // Split V-wing Superbike LED rear taillight blades protruding cleanly behind the MotoGP tail cowl
+  for (const side of [-1, 1]) {
+    const wing = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.034, 0.055), this.brakeLightMat);
+    wing.position.set(side * 0.064, 0.915, 0.855);
+    wing.rotation.y = side * -0.28;
+    wing.rotation.z = side * 0.24;
+    this.bodyTiltGroup.add(wing);
+  }
+  const centerTail = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.026, 0.055), this.brakeLightMat);
+  centerTail.position.set(0, 0.905, 0.865);
+  this.bodyTiltGroup.add(centerTail);
+
+  const rearSpot = new THREE.SpotLight('#ff1e1e', 0, 14, Math.PI * 0.34, 0.75, 1.5);
+  rearSpot.position.set(0, 0.90, 0.89);
+  const rearTarget = new THREE.Object3D();
+  rearTarget.position.set(0, 0.05, 7.5);
+  this.bodyTiltGroup.add(rearTarget);
+  rearSpot.target = rearTarget;
+  this.bodyTiltGroup.add(rearSpot);
+  this.tailLights.push(rearSpot);
 
   // Retractable left kickstand (pata de cabra, visible when parked unoccupied!)
   const standGroup = new THREE.Group();

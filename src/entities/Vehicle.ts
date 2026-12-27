@@ -5,6 +5,7 @@ import { buildCarMesh } from './vehicles/CarMeshBuilder';
 import { buildMotoMesh } from './vehicles/MotoMeshBuilder';
 
 export type VehiclePreset = 'supercar' | 'moto' | 'taxi' | 'suv';
+export type HeadlightMode = 0 | 1 | 2; // 0 = Off, 1 = Low beam (Normales), 2 = Low + High beam (Largas)
 
 export interface VehicleInput {
   throttle: number; // 0..1
@@ -54,6 +55,7 @@ export class Vehicle {
   public crashPoint = new THREE.Vector3();
   public crashNormal = new THREE.Vector3();
   public headlightsOn = false;
+  public headlightMode: HeadlightMode = 0;
   public backfireEvent: 'none' | 'single' | 'double' = 'none';
   shiftCutTimer = 0;
   backfireTimer = 0;
@@ -98,8 +100,10 @@ export class Vehicle {
 
   // Visual components
   brakeLightMat!: THREE.MeshStandardMaterial;
+  reverseLightMat!: THREE.MeshStandardMaterial;
   headlightMat!: THREE.MeshStandardMaterial;
   spotLights: THREE.SpotLight[] = [];
+  tailLights: THREE.SpotLight[] = [];
   nitroFlames: THREE.Mesh[] = [];
   backfireFlames: THREE.Mesh[] = [];
   backfireLight!: THREE.PointLight;
@@ -196,12 +200,43 @@ export class Vehicle {
     this.cockpitEyeAnchor.getWorldQuaternion(outQuat);
   }
 
-  public setHeadlights(on: boolean) {
-    this.headlightsOn = on;
-    this.headlightMat.emissiveIntensity = on ? 2.4 : 0.25;
+  public setHeadlights(mode: HeadlightMode | boolean) {
+    const m: HeadlightMode = typeof mode === 'boolean' ? (mode ? 1 : 0) : mode;
+    this.headlightMode = m;
+    this.headlightsOn = m > 0;
+    this.headlightMat.emissiveIntensity = m === 0 ? 0.25 : m === 1 ? 2.4 : 4.2;
     for (const spot of this.spotLights) {
-      spot.intensity = on ? 65 : 0;
+      if (m === 0) {
+        spot.intensity = 0;
+      } else if (m === 1) {
+        spot.intensity = 75;
+        spot.distance = 68;
+        spot.angle = Math.PI * 0.25;
+        spot.penumbra = 0.55;
+        spot.decay = 1.35;
+        spot.target.position.y = 0.05;
+      } else {
+        // High beams (normales + largas): bright, long-range throw for dark avenues & highways
+        spot.intensity = 195;
+        spot.distance = 175;
+        spot.angle = Math.PI * 0.30;
+        spot.penumbra = 0.45;
+        spot.decay = 1.05;
+        spot.target.position.y = 1.35;
+      }
+      spot.target.updateMatrixWorld();
     }
+    for (const tl of this.tailLights) {
+      tl.color.set('#ff1e1e');
+      tl.intensity = m > 0 ? 5.5 : 0;
+      tl.distance = 10;
+    }
+  }
+
+  public cycleHeadlights(): HeadlightMode {
+    const next = ((this.headlightMode + 1) % 3) as HeadlightMode;
+    this.setHeadlights(next);
+    return next;
   }
 
   private triggerBackfire(doublePop = false) {
@@ -985,8 +1020,23 @@ export class Vehicle {
       this.backfireLight.intensity = 0;
     }
 
-    this.brakeLightMat.emissiveIntensity =
-      input.brake > 0.1 || input.handbrake ? 2.8 : this.headlightsOn ? 0.9 : 0.2;
+    const braking = input.brake > 0.1 || effHandbrake;
+    const reversing = this.gearNum === -1 || this.speed < -0.35;
+    this.brakeLightMat.emissiveIntensity = braking ? 4.2 : this.headlightsOn ? 1.5 : 0.25;
+    if (this.reverseLightMat) {
+      this.reverseLightMat.emissiveIntensity = reversing ? 3.8 : 0.08;
+    }
+    for (const tl of this.tailLights) {
+      if (reversing) {
+        tl.color.set('#f8fafc');
+        tl.intensity = 14;
+        tl.distance = 14;
+      } else {
+        tl.color.set('#ff1e1e');
+        tl.intensity = braking ? 18 : this.headlightsOn ? 5.5 : 0;
+        tl.distance = braking ? 15 : 10;
+      }
+    }
 
     // Spin front wheels always; lock rear wheels visually when pulling handbrake!
     const wheelSpin = (this.speed * clampedDt) / this.wheelRadius;

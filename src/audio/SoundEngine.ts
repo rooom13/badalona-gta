@@ -40,6 +40,13 @@ export class SoundEngine {
   private rocketRumbleGain: GainNode | null = null;
   private rocketSubOsc: OscillatorNode | null = null;
   private rocketSubGain: GainNode | null = null;
+  // Quadcopter drone rotor hum + prop wash
+  private droneOsc1: OscillatorNode | null = null;
+  private droneOsc2: OscillatorNode | null = null;
+  private droneRotorFilter: BiquadFilterNode | null = null;
+  private droneAirFilter: BiquadFilterNode | null = null;
+  private droneAirGain: GainNode | null = null;
+  private droneMasterGain: GainNode | null = null;
   private wasTurbo = false;
   public muted = false;
   private initialized = false;
@@ -365,6 +372,48 @@ export class SoundEngine {
     this.motoOsc2.start();
     this.motoIntakeOsc.start();
 
+    // === QUADCOPTER DRONE SYNTH (4-rotor phasing hum + gentle prop air wash) ===
+    this.droneMasterGain = this.ctx.createGain();
+    this.droneMasterGain.gain.value = 0;
+
+    this.droneRotorFilter = this.ctx.createBiquadFilter();
+    this.droneRotorFilter.type = 'lowpass';
+    this.droneRotorFilter.frequency.value = 520;
+    this.droneRotorFilter.Q.value = 2.2;
+
+    this.droneOsc1 = this.ctx.createOscillator();
+    this.droneOsc1.type = 'sawtooth';
+    this.droneOsc1.frequency.value = 158;
+
+    this.droneOsc2 = this.ctx.createOscillator();
+    this.droneOsc2.type = 'triangle';
+    this.droneOsc2.frequency.value = 163;
+
+    const droneOscGain1 = this.ctx.createGain();
+    droneOscGain1.gain.value = 0.45;
+    const droneOscGain2 = this.ctx.createGain();
+    droneOscGain2.gain.value = 0.55;
+
+    this.droneOsc1.connect(droneOscGain1);
+    this.droneOsc2.connect(droneOscGain2);
+    droneOscGain1.connect(this.droneRotorFilter);
+    droneOscGain2.connect(this.droneRotorFilter);
+    this.droneRotorFilter.connect(this.droneMasterGain);
+
+    this.droneAirFilter = this.ctx.createBiquadFilter();
+    this.droneAirFilter.type = 'bandpass';
+    this.droneAirFilter.frequency.value = 1150;
+    this.droneAirFilter.Q.value = 1.4;
+    this.droneAirGain = this.ctx.createGain();
+    this.droneAirGain.gain.value = 0.25;
+    noiseSrc.connect(this.droneAirFilter);
+    this.droneAirFilter.connect(this.droneAirGain);
+    this.droneAirGain.connect(this.droneMasterGain);
+
+    this.droneMasterGain.connect(this.masterGain);
+    this.droneOsc1.start();
+    this.droneOsc2.start();
+
     this.initialized = true;
   }
 
@@ -373,6 +422,48 @@ export class SoundEngine {
     if (this.masterGain && this.ctx) {
       this.masterGain.gain.setTargetAtTime(muted ? 0 : 0.35, this.ctx.currentTime, 0.05);
     }
+  }
+
+  public updateDrone(
+    active: boolean,
+    speedMs: number,
+    accelLoad: number,
+    verticalCmd: number,
+    turbo: boolean
+  ) {
+    if (
+      !this.initialized ||
+      !this.ctx ||
+      !this.droneOsc1 ||
+      !this.droneOsc2 ||
+      !this.droneRotorFilter ||
+      !this.droneAirFilter ||
+      !this.droneAirGain ||
+      !this.droneMasterGain
+    ) {
+      return;
+    }
+    const now = this.ctx.currentTime;
+    if (!active) {
+      this.droneMasterGain.gain.setTargetAtTime(0, now, 0.08);
+      return;
+    }
+
+    const speedNorm = Math.min(1.2, speedMs / 85);
+    const accelNorm = Math.max(0, Math.min(1.2, accelLoad));
+    const climbMod = verticalCmd > 0 ? 0.22 : verticalCmd < 0 ? -0.10 : 0;
+    const turboMod = turbo ? 0.28 : 0;
+
+    // Combine real speed + motor acceleration surge so punching throttle or climbing spikes rotor RPM immediately
+    const totalLoad = Math.max(0, Math.min(1.5, speedNorm * 0.65 + accelNorm * 0.55 + climbMod + turboMod));
+    const baseHz = 142 + totalLoad * 155;
+
+    this.droneOsc1.frequency.setTargetAtTime(baseHz, now, 0.04);
+    this.droneOsc2.frequency.setTargetAtTime(baseHz * (1.028 + accelNorm * 0.018), now, 0.04);
+    this.droneRotorFilter.frequency.setTargetAtTime(440 + totalLoad * 820, now, 0.045);
+    this.droneAirFilter.frequency.setTargetAtTime(980 + totalLoad * 1350, now, 0.05);
+    this.droneAirGain.gain.setTargetAtTime(0.16 + totalLoad * 0.26, now, 0.045);
+    this.droneMasterGain.gain.setTargetAtTime(0.048 + totalLoad * 0.058, now, 0.05);
   }
 
   public updateVehicle(
@@ -423,6 +514,10 @@ export class SoundEngine {
       this.rocketSubGain.gain.setTargetAtTime(0, now, 0.08);
       this.wasTurbo = false;
       return;
+    }
+
+    if (this.droneMasterGain) {
+      this.droneMasterGain.gain.setTargetAtTime(0, now, 0.08);
     }
 
     if (

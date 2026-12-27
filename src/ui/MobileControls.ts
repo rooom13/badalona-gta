@@ -1,3 +1,5 @@
+import * as THREE from 'three';
+
 export interface MobileControlCallbacks {
   onShiftDown: () => void;
   onShiftUp: () => void;
@@ -16,6 +18,8 @@ export interface MobileInputState {
   brake: number; // 0..1
   handbrake: boolean;
   turbo: boolean;
+  tiltActive: boolean;
+  tiltRollRad: number; // physical phone tilt angle in radians (+ = tilted left)
 }
 
 /**
@@ -33,6 +37,8 @@ export class MobileControls {
     brake: 0,
     handbrake: false,
     turbo: false,
+    tiltActive: false,
+    tiltRollRad: 0,
   };
 
   private rootEl = document.getElementById('mobile-controls')!;
@@ -311,6 +317,10 @@ export class MobileControls {
     const deadzone = 2.0;
     const maxTiltDeg = 27.0;
 
+    // Smooth physical tilt angle (radians) so the 3D camera can stay horizon-locked with the phone
+    const clampedRad = THREE.MathUtils.degToRad(Math.max(-32, Math.min(32, deltaDeg)));
+    this.state.tiltRollRad = this.state.tiltRollRad + (clampedRad - this.state.tiltRollRad) * 0.32;
+
     if (Math.abs(deltaDeg) <= deadzone) {
       this.tiltTargetSteer = 0;
     } else {
@@ -357,6 +367,7 @@ export class MobileControls {
     }
 
     this.tiltEnabled = true;
+    this.state.tiltActive = true;
     this.tiltNeutralDeg = null;
     this.tiltTargetSteer = 0;
     this.tiltEventReceived = false;
@@ -384,6 +395,8 @@ export class MobileControls {
 
   private disableTiltSteering(hintText: string) {
     this.tiltEnabled = false;
+    this.state.tiltActive = false;
+    this.state.tiltRollRad = 0;
     this.tiltNeutralDeg = null;
     this.tiltTargetSteer = 0;
     this.btnTilt.classList.remove('tilt-on');

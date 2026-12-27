@@ -65,6 +65,11 @@ export function buildCarMesh(this: Vehicle, preset: VehiclePreset, customColor?:
     emissive: new THREE.Color('#ff1e1e'),
     emissiveIntensity: 0.45,
   });
+  this.reverseLightMat = new THREE.MeshStandardMaterial({
+    color: '#e2e8f0',
+    emissive: new THREE.Color('#ffffff'),
+    emissiveIntensity: 0.08,
+  });
 
   const baseY = wheelR * 0.82;
   const halfL = bodyL * 0.5;
@@ -339,13 +344,39 @@ export function buildCarMesh(this: Vehicle, preset: VehiclePreset, customColor?:
     this.bodyTiltGroup.add(hl);
   }
 
-  // Full-width sleek modern LED taillight blade with dark housing
-  const rearHousing = new THREE.Mesh(new THREE.BoxGeometry(bodyW * 0.90, 0.12, 0.06), darkTrimMat);
-  rearHousing.position.set(0, baseY + bodyH * 0.68, bodyL * 0.485);
-  this.bodyTiltGroup.add(rearHousing);
-  const lightBar = new THREE.Mesh(new THREE.BoxGeometry(bodyW * 0.86, 0.055, 0.07), this.brakeLightMat);
-  lightBar.position.set(0, baseY + bodyH * 0.69, bodyL * 0.49);
-  this.bodyTiltGroup.add(lightBar);
+  // Two corner Sportcar Taillight Clusters (each corner: upper red LED brake/tail lamp + lower white reverse lamp)
+  const rearFaceZ = halfL + 0.032;
+  for (const side of [-1, 1]) {
+    const cx = side * bodyW * 0.34;
+    const cy = baseY + bodyH * 0.64;
+
+    // Dark recessed sportcar bezel on each rear corner
+    const bezel = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.125, 0.036), darkTrimMat);
+    bezel.position.set(cx, cy, rearFaceZ);
+    this.bodyTiltGroup.add(bezel);
+
+    // Upper red sportcar LED brake / position lamp
+    const redLamp = new THREE.Mesh(new THREE.BoxGeometry(0.31, 0.048, 0.044), this.brakeLightMat);
+    redLamp.position.set(cx, cy + 0.026, rearFaceZ + 0.008);
+    redLamp.rotation.z = side * 0.05;
+    this.bodyTiltGroup.add(redLamp);
+
+    // Lower white reverse lamp ("luz blanca marcha atrás")
+    const revLamp = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.034, 0.044), this.reverseLightMat);
+    revLamp.position.set(cx - side * 0.015, cy - 0.026, rearFaceZ + 0.008);
+    revLamp.rotation.z = side * 0.05;
+    this.bodyTiltGroup.add(revLamp);
+
+    // Individual rear SpotLight per corner taillight cluster aimed back & down onto the road
+    const rearSpot = new THREE.SpotLight('#ff1e1e', 0, 14, Math.PI * 0.34, 0.75, 1.5);
+    rearSpot.position.set(cx, cy, rearFaceZ + 0.05);
+    const rearTarget = new THREE.Object3D();
+    rearTarget.position.set(cx * 1.1, 0.05, rearFaceZ + 7.5);
+    this.bodyTiltGroup.add(rearTarget);
+    rearSpot.target = rearTarget;
+    this.bodyTiltGroup.add(rearSpot);
+    this.tailLights.push(rearSpot);
+  }
 
   // Dual blue nitro exhaust flames (visible during double-W 300 km/h turbo!)
   const flameGeo = new THREE.ConeGeometry(0.11, 0.82, 7);

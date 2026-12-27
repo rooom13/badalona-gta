@@ -17,6 +17,7 @@
   "devDependencies": {
     "@types/earcut": "^2.1.4",
     "@types/three": "^0.174.0",
+    "@vitejs/plugin-basic-ssl": "^2.3.0",
     "typescript": "^5.7.3",
     "vite": "^6.2.0"
   }

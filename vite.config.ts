@@ -1,6 +1,7 @@
 import { defineConfig, type Plugin } from 'vite';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import basicSsl from '@vitejs/plugin-basic-ssl';
 
 /**
  * Local disk cache middleware for ICGC Catalunya aerial orthophoto tiles.
@@ -62,7 +63,8 @@ function icgcDiskCachePlugin(): Plugin {
 
 export default defineConfig({
   base: process.env.VITE_BASE_PATH || '/',
-  plugins: [icgcDiskCachePlugin()],
+  // Self-signed HTTPS only for the dev server (needed for phone gyroscope / DeviceOrientation)
+  plugins: [icgcDiskCachePlugin(), basicSsl()],
   server: {
     host: '0.0.0.0',
     port: 5173,

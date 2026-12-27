@@ -24,6 +24,7 @@ export class Drone {
   public yaw = 0;
   public pitch = -0.18;
   public speed = 0;
+  public accelLoad = 0; // 0..1+ instantaneous motor thrust / acceleration load
   public altitudeAGL = 0;
   public speedScale = 1.0; // Mouse-wheel adjustable drone speed multiplier (0.15x .. 3.5x)
 
@@ -124,10 +125,22 @@ export class Drone {
     const targetVz = (fz * input.forward + rz * input.right) * maxSpeed;
     const targetVy = input.up * vertSpeed;
 
+    const prevVx = this.velocity.x;
+    const prevVy = this.velocity.y;
+    const prevVz = this.velocity.z;
+
     const smoothing = Math.min(1, clampedDt * 6.5);
     this.velocity.x = THREE.MathUtils.lerp(this.velocity.x, targetVx, smoothing);
     this.velocity.y = THREE.MathUtils.lerp(this.velocity.y, targetVy, smoothing);
     this.velocity.z = THREE.MathUtils.lerp(this.velocity.z, targetVz, smoothing);
+
+    // Instantaneous motor acceleration / thrust effort (spikes on punch, climb, braking & turbo)
+    const dvx = (this.velocity.x - prevVx) / Math.max(0.001, clampedDt);
+    const dvy = (this.velocity.y - prevVy) / Math.max(0.001, clampedDt);
+    const dvz = (this.velocity.z - prevVz) / Math.max(0.001, clampedDt);
+    const rawAccel = Math.hypot(dvx, dvy * 1.4, dvz);
+    const targetAccelLoad = THREE.MathUtils.clamp(rawAccel / 70, 0, 1.2);
+    this.accelLoad = THREE.MathUtils.lerp(this.accelLoad, targetAccelLoad, Math.min(1, clampedDt * 12));
 
     this.position.addScaledVector(this.velocity, clampedDt);
 

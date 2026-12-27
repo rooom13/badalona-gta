@@ -72,6 +72,7 @@ export class HUD {
   private northEl = document.getElementById('minimap-north')!;
 
   private btnTime = document.getElementById('btn-time')!;
+  private btnLights = document.getElementById('btn-lights')!;
   private btnCam = document.getElementById('btn-cam')!;
   private btnAudio = document.getElementById('btn-audio')!;
 
@@ -257,6 +258,22 @@ export class HUD {
       mode === 'day' ? '☀️ Día' : mode === 'sunset' ? '🌅 Tarde' : '🌙 Noche';
   }
 
+  public setTimeClock(minutes: number) {
+    const h = Math.floor(minutes / 60) % 24;
+    const m = Math.floor(minutes % 60);
+    const clock = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+    const hour = minutes / 60;
+    const icon = hour >= 7.5 && hour < 17.5 ? '☀️' : hour >= 5.5 && hour < 20.5 ? '🌅' : '🌙';
+    this.btnTime.textContent = `${icon} ${clock}`;
+  }
+
+  public setLightsLabel(mode: 0 | 1 | 2) {
+    this.btnLights.textContent =
+      mode === 0 ? '💡 Off' : mode === 1 ? '💡 Cortas' : '🔵 Largas';
+    this.btnLights.style.borderColor =
+      mode === 2 ? 'rgba(56, 189, 248, 0.9)' : mode === 1 ? 'rgba(250, 204, 21, 0.75)' : '';
+  }
+
   public setCameraLabel(mode: CameraMode) {
     this.btnCam.textContent =
       mode === 'chase' ? '🎥 3ª Pers.' : mode === 'cockpit' ? '🏎️ Interior' : '🦅 Águila';
@@ -299,6 +316,7 @@ export class HUD {
       this.droneAltEl.textContent = `${Math.round(state.droneAltAgl)}m`;
     } else if (state.inVehicle && state.activeVehicle) {
       const v = state.activeVehicle;
+      this.setLightsLabel(v.headlightMode);
       this.vehicleHudEl.classList.remove('hidden');
       this.footHudEl.classList.add('hidden');
       this.droneHudEl.classList.add('hidden');

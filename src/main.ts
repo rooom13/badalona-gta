@@ -10,12 +10,14 @@ import type {
 import { ElevationService } from './world/ElevationService';
 import { ChunkManager } from './world/ChunkManager';
 import { Google3DTilesLayer } from './world/Google3DTilesLayer';
-import { Vehicle } from './entities/Vehicle';
+import { SkyDome } from './world/SkyDome';
+import { Vehicle, type HeadlightMode } from './entities/Vehicle';
 import { Player } from './entities/Player';
 import { Drone } from './entities/Drone';
 import { TrafficSystem } from './entities/TrafficSystem';
 import { SoundEngine } from './audio/SoundEngine';
 import { HUD } from './ui/HUD';
+import { TimeArcSlider } from './ui/TimeArcSlider';
 import { MobileControls } from './ui/MobileControls';
 import { ParticleSystem } from './effects/ParticleSystem';
 import { TELEPORT_SPOTS } from './data/TeleportSpots';
@@ -37,6 +39,7 @@ class BadalonaGame {
   private elevation!: ElevationService;
   private chunks!: ChunkManager;
   private google3D!: Google3DTilesLayer;
+  private skyDome!: SkyDome;
 
   private vehicles: Vehicle[] = [];
   private activeVehicle: Vehicle | null = null;
@@ -52,6 +55,7 @@ class BadalonaGame {
 
   private sound = new SoundEngine();
   private hud = new HUD();
+  private timeArc!: TimeArcSlider;
   private mobile!: MobileControls;
 
   private keys = new Set<string>();
@@ -59,7 +63,9 @@ class BadalonaGame {
   private carTurboActive = false;
   private cameraMode: CameraMode = 'chase';
   private timeOfDay: TimeOfDay = 'day';
+  private timeMinutes = 13 * 60;
   private orbitYawOffset = 0;
+  private smoothTiltRoll = 0;
   private orbitPitch = 0.24;
   private orbitDist = 7.4;
   private isDragging = false;
@@ -72,6 +78,21 @@ class BadalonaGame {
   private cameraShake = 0;
 
   private smokeTimer = 0;
+  private stateSaveTimer = 0;
+  private savedState: {
+    x: number;
+    z: number;
+    y?: number;
+    h: number;
+    p?: number;
+    v?: string;
+    m?: 'veh' | 'foot' | 'drone';
+    t?: number;
+    sp?: boolean;
+    au?: boolean;
+    cam?: CameraMode;
+    hl?: HeadlightMode;
+  } | null = null;
   private particles!: ParticleSystem;
   private clock = new THREE.Clock();
   private smoothFps = 60;
@@ -97,6 +118,8 @@ class BadalonaGame {
     );
 
     this.setupLighting();
+    this.skyDome = new SkyDome();
+    this.scene.add(this.skyDome.mesh);
     this.particles = new ParticleSystem(this.scene);
     this.mobile = new MobileControls({
       onShiftDown: () => {
@@ -171,14 +194,24 @@ class BadalonaGame {
       this.scene.add(this.google3D.group);
 
       const spawn = TELEPORT_SPOTS.marti_pujol_dalt;
+      this.savedState = this.loadStateFromUrl();
+      if (this.savedState && typeof this.savedState.t === 'number') {
+        this.timeMinutes = this.savedState.t;
+      }
+      const preloadX = this.savedState ? this.savedState.x : spawn.x;
+      const preloadZ = this.savedState ? this.savedState.z : spawn.z;
       this.updateProgress(72, "Cargando Av. d'en Martí Pujol y fachadas 3D...");
-      await this.chunks.preloadAround(spawn.x, spawn.z);
+      await this.chunks.preloadAround(preloadX, preloadZ);
 
       this.updateProgress(90, 'Desplegando vehículos, tráfico y modo GTA...');
       this.spawnEntities();
 
       this.hud.init(manifest, this.elevation);
-      this.applyTimeOfDay('day');
+      this.timeArc = new TimeArcSlider(document.querySelector('.hud-top-right')!, (mins) =>
+        this.applyTimeMinutes(mins)
+      );
+      this.timeArc.setMinutes(this.timeMinutes, false);
+      this.applyTimeMinutes(this.timeMinutes);
 
       this.updateProgress(100, '¡Barcelonès Nord & Badalona 3D listos!');
       setTimeout(() => {
@@ -264,56 +297,213 @@ class BadalonaGame {
 
     this.currentCamPos.set(snapped.x, supercar.position.y + 5, snapped.z + 10);
     this.currentCamLook.copy(supercar.position);
+
+    if (this.savedState) {
+      this.restoreSavedState(this.savedState);
+    }
+  }
+
+  private loadStateFromUrl() {
+    try {
+      const raw = new URLSearchParams(window.location.search).get('s');
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed.x !== 'number' || typeof parsed.z !== 'number') return null;
+      const bounds = this.elevation.getBounds();
+      return {
+        x: THREE.MathUtils.clamp(parsed.x, bounds.minX + 40, bounds.maxX - 40),
+        z: THREE.MathUtils.clamp(parsed.z, bounds.minZ + 40, bounds.maxZ - 40),
+        y: typeof parsed.y === 'number' ? parsed.y : undefined,
+        h: typeof parsed.h === 'number' ? parsed.h : 0,
+        p: typeof parsed.p === 'number' ? parsed.p : -0.22,
+        v: typeof parsed.v === 'string' ? parsed.v : 'supercar',
+        m: parsed.m === 'foot' || parsed.m === 'drone' ? parsed.m : ('veh' as const),
+        t: typeof parsed.t === 'number' ? THREE.MathUtils.clamp(parsed.t, 0, 1430) : undefined,
+        sp: Boolean(parsed.sp),
+        au: typeof parsed.au === 'boolean' ? parsed.au : true,
+        cam:
+          parsed.cam === 'cockpit' || parsed.cam === 'eagle' ? parsed.cam : ('chase' as CameraMode),
+        hl: (parsed.hl === 1 || parsed.hl === 2 ? parsed.hl : 0) as HeadlightMode,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private restoreSavedState(st: NonNullable<BadalonaGame['savedState']>) {
+    const targetVeh = this.vehicles.find((v) => v.preset === st.v) ?? this.primaryCar;
+    for (const v of this.vehicles) v.setOccupied(false);
+
+    this.activeVehicle = targetVeh;
+    targetVeh.placeAt(st.x, st.z, st.h, this.elevation);
+    targetVeh.sportMode = Boolean(st.sp);
+    if (typeof st.au === 'boolean') targetVeh.setAutoTransmission(st.au);
+    if (typeof st.hl === 'number') targetVeh.setHeadlights(st.hl);
+
+    if (st.cam) {
+      this.cameraMode = st.cam;
+      this.hud.setCameraLabel(st.cam);
+    }
+
+    if (st.m === 'drone') {
+      this.inVehicle = false;
+      this.inDrone = true;
+      this.hud.setDroneActive(true);
+      this.droneYaw = st.h;
+      this.dronePitch = st.p ?? -0.22;
+      const baseY = st.y !== undefined ? st.y - 8 : this.elevation.getHeight(st.x, st.z) + 10;
+      this.drone.launchFrom(st.x, baseY, st.z, st.h);
+      if (st.y !== undefined) {
+        this.drone.position.y = THREE.MathUtils.clamp(st.y, 1.5, 420);
+      }
+      this.currentCamPos.set(st.x, this.drone.position.y + 4, st.z + 8);
+      this.currentCamLook.copy(this.drone.position);
+    } else if (st.m === 'foot') {
+      this.inVehicle = false;
+      this.inDrone = false;
+      this.player.spawnAt(
+        st.x,
+        st.z,
+        st.h,
+        this.elevation,
+        (wx, wz, refY) => this.chunks.sampleDriveHeight(wx, wz, refY)
+      );
+      this.orbitDist = 4.6;
+      this.currentCamPos.set(st.x, this.player.position.y + 4, st.z + 6);
+      this.currentCamLook.copy(this.player.position);
+    } else {
+      targetVeh.setOccupied(true);
+      this.inVehicle = true;
+      this.inDrone = false;
+      this.orbitDist = targetVeh.isMoto ? 5.4 : 7.4;
+      this.currentCamPos.set(st.x, targetVeh.position.y + 5, st.z + 10);
+      this.currentCamLook.copy(targetVeh.position);
+    }
+  }
+
+  private saveStateToUrl() {
+    const pos = this.inDrone
+      ? this.drone.position
+      : this.inVehicle && this.activeVehicle
+        ? this.activeVehicle.position
+        : this.player.position;
+    const h = this.inDrone
+      ? this.drone.yaw
+      : this.inVehicle && this.activeVehicle
+        ? this.activeVehicle.heading
+        : this.player.heading;
+
+    const payload: Record<string, unknown> = {
+      x: Math.round(pos.x * 10) / 10,
+      z: Math.round(pos.z * 10) / 10,
+      h: Math.round(h * 1000) / 1000,
+      m: this.inDrone ? 'drone' : this.inVehicle ? 'veh' : 'foot',
+      v: this.activeVehicle?.preset ?? 'supercar',
+      t: Math.round(this.timeMinutes),
+      sp: Boolean(this.activeVehicle?.sportMode),
+      au: Boolean(this.activeVehicle?.autoTransmission ?? true),
+      cam: this.cameraMode,
+      hl: this.activeVehicle?.headlightMode ?? 0,
+    };
+    if (this.inDrone) {
+      payload.y = Math.round(this.drone.position.y * 10) / 10;
+      payload.p = Math.round(this.dronePitch * 1000) / 1000;
+    }
+
+    const url = new URL(window.location.href);
+    url.searchParams.set('s', JSON.stringify(payload));
+    window.history.replaceState(null, '', url.toString());
+  }
+
+  private applyTimeMinutes(minutes: number) {
+    this.timeMinutes = ((minutes % 1440) + 1440) % 1440;
+    this.hud.setTimeClock(this.timeMinutes);
+
+    const hour = this.timeMinutes / 60;
+    const mode: TimeOfDay =
+      hour >= 8.0 && hour < 17.5 ? 'day' : hour >= 5.8 && hour < 20.5 ? 'sunset' : 'night';
+    this.timeOfDay = mode;
+
+    // Astronomical sun position for Badalona (41.44425° N, 2.23350° E, CET UTC+1)
+    // World axes: +X = East (Mediterranean Sea), +Y = Up, +Z = South (-Z = North)
+    const latRad = THREE.MathUtils.degToRad(41.44425);
+    const declRad = THREE.MathUtils.degToRad(10.0); // Mediterranean spring/summer declination
+    const solarHour = hour - (15.0 - 2.2335) / 15.0; // Local solar time (~12:51 CET solar noon)
+    const hourAngle = ((solarHour - 12.0) * Math.PI) / 12.0;
+
+    const sunX = -Math.cos(declRad) * Math.sin(hourAngle); // +East at sunrise, -West at sunset
+    const sunElev =
+      Math.sin(latRad) * Math.sin(declRad) +
+      Math.cos(latRad) * Math.cos(declRad) * Math.cos(hourAngle);
+    const sunZ =
+      Math.sin(latRad) * Math.cos(declRad) * Math.cos(hourAngle) -
+      Math.cos(latRad) * Math.sin(declRad); // +South at solar noon
+
+    const dayAmount = THREE.MathUtils.smoothstep(sunElev, -0.12, 0.32);
+    const goldenBand = Math.exp(-Math.pow((sunElev - 0.06) / 0.16, 2));
+
+    const nightZenith = new THREE.Color('#040914');
+    const twilightZenith = new THREE.Color('#1e2952');
+    const dayZenith = new THREE.Color('#1d6fd6');
+    const zenithCol = nightZenith
+      .clone()
+      .lerp(dayZenith, dayAmount)
+      .lerp(twilightZenith, goldenBand * 0.78);
+
+    const nightHorizon = new THREE.Color('#0c172b');
+    const sunsetHorizon = new THREE.Color('#d9683b');
+    const dayHorizon = new THREE.Color('#a6d8f5');
+    const horizonCol = nightHorizon
+      .clone()
+      .lerp(dayHorizon, dayAmount)
+      .lerp(sunsetHorizon, goldenBand * 0.78);
+
+    this.scene.background = horizonCol;
+    this.scene.fog = new THREE.Fog(
+      horizonCol,
+      THREE.MathUtils.lerp(640, 860, dayAmount),
+      THREE.MathUtils.lerp(1360, 1560, dayAmount)
+    );
+
+    const trueSunDir = new THREE.Vector3(sunX, sunElev, sunZ).normalize();
+    this.skyDome.update(trueSunDir, sunElev, dayAmount, goldenBand, zenithCol, horizonCol);
+
+    // Keep shadow-casting directional light above horizon at night (moonlight) while preserving true East->South->West arc by day
+    const sunDir =
+      sunElev > 0.06
+        ? trueSunDir
+        : new THREE.Vector3(sunX * 0.6, 0.42, sunZ * 0.6).normalize();
+
+    const nightSun = new THREE.Color('#6d92c4');
+    const sunsetSun = new THREE.Color('#ff7b3b');
+    const daySun = new THREE.Color('#fff6e3');
+    this.sunLight.color.copy(nightSun).lerp(daySun, dayAmount).lerp(sunsetSun, goldenBand * 0.82);
+    this.sunLight.intensity = THREE.MathUtils.lerp(0.52, 2.35, dayAmount);
+
+    const nightHemi = new THREE.Color('#22395c');
+    const sunsetHemi = new THREE.Color('#f59462');
+    const dayHemi = new THREE.Color('#cce8ff');
+    this.hemiLight.color.copy(nightHemi).lerp(dayHemi, dayAmount).lerp(sunsetHemi, goldenBand * 0.65);
+
+    const nightGround = new THREE.Color('#111827');
+    const dayGround = new THREE.Color('#7a7064');
+    this.hemiLight.groundColor.copy(nightGround).lerp(dayGround, dayAmount);
+    this.hemiLight.intensity = THREE.MathUtils.lerp(0.48, 0.88, dayAmount);
+    this.renderer.toneMappingExposure = THREE.MathUtils.lerp(0.96, 1.08, dayAmount);
+
+    const windowGlow = THREE.MathUtils.lerp(1.35, 0.03, dayAmount);
+    const lightsOn = dayAmount < 0.62;
+    this.setNightLights(windowGlow, lightsOn);
+
+    this.chunks.seaUniforms.uSkyColor.value.copy(horizonCol);
+    this.chunks.seaUniforms.uSunDir.value.copy(trueSunDir);
+    (this.sunLight as unknown as { userData: { dir: THREE.Vector3 } }).userData.dir = sunDir;
   }
 
   private applyTimeOfDay(mode: TimeOfDay) {
-    this.timeOfDay = mode;
-    this.hud.setTimeLabel(mode);
-    const sunDir = new THREE.Vector3();
-
-    if (mode === 'day') {
-      const sky = new THREE.Color('#87c5eb');
-      this.scene.background = sky;
-      this.scene.fog = new THREE.Fog('#9fd0ec', 820, 1480);
-      this.sunLight.color.set('#fff6e3');
-      this.sunLight.intensity = 2.35;
-      sunDir.set(0.45, 0.78, 0.42).normalize();
-      this.hemiLight.color.set('#cce8ff');
-      this.hemiLight.groundColor.set('#7a7064');
-      this.hemiLight.intensity = 0.88;
-      this.renderer.toneMappingExposure = 1.08;
-      this.setNightLights(0.03, false);
-      this.chunks.seaUniforms.uSkyColor.value.copy(sky);
-    } else if (mode === 'sunset') {
-      const sky = new THREE.Color('#e08a5b');
-      this.scene.background = sky;
-      this.scene.fog = new THREE.Fog('#c97a5b', 740, 1420);
-      this.sunLight.color.set('#ff9d5c');
-      this.sunLight.intensity = 2.0;
-      sunDir.set(-0.78, 0.24, 0.56).normalize();
-      this.hemiLight.color.set('#f5a676');
-      this.hemiLight.groundColor.set('#3d3242');
-      this.hemiLight.intensity = 0.65;
-      this.renderer.toneMappingExposure = 1.02;
-      this.setNightLights(0.55, true);
-      this.chunks.seaUniforms.uSkyColor.value.copy(sky);
-    } else {
-      const sky = new THREE.Color('#091326');
-      this.scene.background = sky;
-      this.scene.fog = new THREE.Fog('#0c172b', 620, 1320);
-      this.sunLight.color.set('#6d92c4');
-      this.sunLight.intensity = 0.52;
-      sunDir.set(-0.35, 0.65, -0.65).normalize();
-      this.hemiLight.color.set('#22395c');
-      this.hemiLight.groundColor.set('#111827');
-      this.hemiLight.intensity = 0.48;
-      this.renderer.toneMappingExposure = 0.96;
-      this.setNightLights(1.35, true);
-      this.chunks.seaUniforms.uSkyColor.value.copy(sky);
-    }
-
-    this.chunks.seaUniforms.uSunDir.value.copy(sunDir);
-    (this.sunLight as unknown as { userData: { dir: THREE.Vector3 } }).userData.dir = sunDir;
+    const mins = mode === 'day' ? 13 * 60 : mode === 'sunset' ? 18 * 60 + 30 : 0;
+    if (this.timeArc) this.timeArc.setMinutes(mins, false);
+    this.applyTimeMinutes(mins);
   }
 
   private setNightLights(windowGlow: number, headlights: boolean) {
@@ -322,7 +512,11 @@ class BadalonaGame {
     }
     this.chunks.mats.lampBulb.emissiveIntensity = headlights ? 2.4 : 0.1;
     for (const v of this.vehicles) {
-      v.setHeadlights(headlights);
+      if (headlights) {
+        if (v.headlightMode === 0) v.setHeadlights(1);
+      } else {
+        v.setHeadlights(0);
+      }
     }
   }
 
@@ -565,7 +759,8 @@ class BadalonaGame {
         if (code === 'KeyT') this.cycleTime();
         if (code === 'KeyK') this.sound.playHorn(Boolean(this.activeVehicle?.isMoto));
         if (code === 'KeyL' && this.activeVehicle) {
-          this.activeVehicle.setHeadlights(!this.activeVehicle.headlightsOn);
+          const mode = this.activeVehicle.cycleHeadlights();
+          this.hud.setLightsLabel(mode);
         }
         if (code === 'KeyM') {
           this.sound.setMuted(!this.sound.muted);
@@ -713,7 +908,16 @@ class BadalonaGame {
     });
     document.getElementById('btn-moto')!.addEventListener('click', () => this.toggleMoto());
     document.getElementById('btn-drone')!.addEventListener('click', () => this.toggleDroneMode());
-    document.getElementById('btn-time')!.addEventListener('click', () => this.cycleTime());
+    document.getElementById('btn-time')!.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.timeArc.toggle();
+    });
+    document.getElementById('btn-lights')!.addEventListener('click', () => {
+      if (this.activeVehicle) {
+        const mode = this.activeVehicle.cycleHeadlights();
+        this.hud.setLightsLabel(mode);
+      }
+    });
     document.getElementById('btn-cam')!.addEventListener('click', () => this.cycleCamera());
     document.getElementById('btn-audio')!.addEventListener('click', () => {
       this.sound.unlock();
@@ -803,6 +1007,13 @@ class BadalonaGame {
       }
 
       this.sound.updateVehicle(false, 0, 0, false);
+      this.sound.updateDrone(
+        true,
+        this.drone.speed,
+        this.drone.accelLoad,
+        (ascend ? 1 : 0) - (descend ? 1 : 0),
+        shift || m.handbrake
+      );
       focusPos = this.drone.position;
       focusHeading = this.drone.yaw;
     } else if (this.inVehicle && this.activeVehicle) {
@@ -971,6 +1182,7 @@ class BadalonaGame {
         );
       }
 
+      this.sound.updateDrone(false, 0, 0, 0, false);
       this.sound.updateVehicle(
         true,
         this.activeVehicle.rpm,
@@ -1033,6 +1245,7 @@ class BadalonaGame {
         this.activeVehicle.backfireEvent = 'none';
       }
 
+      this.sound.updateDrone(false, 0, 0, 0, false);
       this.sound.updateVehicle(false, 0, 0, false);
       focusPos = this.player.position;
       focusHeading = this.player.heading;
@@ -1040,6 +1253,13 @@ class BadalonaGame {
 
     // Stream 1km x 1km chunks dynamically around player!
     this.chunks.update(dt, focusPos.x, focusPos.z);
+
+    // Persist simulation state JSON in the URL every 5 seconds (replaceState, zero page reload)
+    this.stateSaveTimer += dt;
+    if (this.stateSaveTimer >= 5.0) {
+      this.stateSaveTimer = 0;
+      this.saveStateToUrl();
+    }
 
     for (const v of this.vehicles) {
       if (v !== this.activeVehicle && Math.abs(v.speed) > 0.05) {
@@ -1064,6 +1284,7 @@ class BadalonaGame {
     this.sunLight.target.updateMatrixWorld();
 
     this.updateCamera(dt, focusPos, focusHeading);
+    this.skyDome.mesh.position.copy(this.camera.position);
     if (this.google3D) this.google3D.update(this.camera, this.renderer);
 
     this.hud.update(dt, {
@@ -1134,6 +1355,13 @@ class BadalonaGame {
       return;
     }
 
+    // Horizon-locked camera alignment when mobile tilt steering is active
+    const targetTiltRoll =
+      !this.inDrone && this.inVehicle && this.mobile.state.tiltActive
+        ? this.mobile.state.tiltRollRad
+        : 0;
+    this.smoothTiltRoll = THREE.MathUtils.lerp(this.smoothTiltRoll, targetTiltRoll, Math.min(1, dt * 10));
+
     if (this.cameraMode === 'cockpit') {
       if (this.inVehicle && this.activeVehicle) {
         // True First-Person Driver Seat POV locked to the car's interior & suspension!
@@ -1150,6 +1378,9 @@ class BadalonaGame {
 
         this.camera.position.copy(desiredPos);
         this.camera.quaternion.copy(cockpitQuat);
+        if (Math.abs(this.smoothTiltRoll) > 0.002) {
+          this.camera.rotateZ(this.smoothTiltRoll);
+        }
         if (this.cameraShake > 0.01) {
           const amp = this.cameraShake * 0.14;
           this.camera.position.x += (Math.random() - 0.5) * amp;
@@ -1186,7 +1417,10 @@ class BadalonaGame {
       );
       desiredLook.set(target.x, target.y + 4, target.z);
     } else {
-      const yaw = heading + this.orbitYawOffset;
+      // Gently lead camera yaw into turns when mobile tilt steering is active so cornering perspective stays centered
+      const tiltLeadYaw =
+        this.mobile.state.tiltActive && this.inVehicle ? -this.mobile.state.steer * 0.14 : 0;
+      const yaw = heading + this.orbitYawOffset + tiltLeadYaw;
       const dist = this.orbitDist;
       const horiz = Math.cos(this.orbitPitch) * dist;
       const vert = Math.sin(this.orbitPitch) * dist + (this.inVehicle ? 1.6 : 1.35);
@@ -1242,6 +1476,9 @@ class BadalonaGame {
       if (this.cameraShake < 0.01) this.cameraShake = 0;
     }
     this.camera.lookAt(this.currentCamLook);
+    if (this.cameraMode === 'chase' && Math.abs(this.smoothTiltRoll) > 0.002) {
+      this.camera.rotateZ(this.smoothTiltRoll);
+    }
   }
 }
 
