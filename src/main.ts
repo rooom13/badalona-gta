@@ -119,6 +119,8 @@ class BadalonaGame {
 
   private vehicles: Vehicle[] = [];
   private activeVehicle: Vehicle | null = null;
+  private primaryCar!: Vehicle;
+  private moto!: Vehicle;
   private player = new Player();
   private drone = new Drone();
   private inVehicle = true;
@@ -158,6 +160,18 @@ class BadalonaGame {
     vy: number;
     vz: number;
   }[] = [];
+  private glassShardPool: {
+    mesh: THREE.Mesh;
+    mat: THREE.MeshPhysicalMaterial;
+    life: number;
+    maxLife: number;
+    vx: number;
+    vy: number;
+    vz: number;
+    rvx: number;
+    rvy: number;
+    rvz: number;
+  }[] = [];
   private sparkFlashLight!: THREE.PointLight;
   private sparkFlashLife = 0;
   private smokeTimer = 0;
@@ -187,6 +201,7 @@ class BadalonaGame {
     this.setupLighting();
     this.setupSmokePool();
     this.setupSparkPool();
+    this.setupGlassShardPool();
     this.mobile = new MobileControls({
       onShiftDown: () => {
         if (this.inVehicle && !this.inDrone && this.activeVehicle) this.activeVehicle.shiftDown();
@@ -315,6 +330,97 @@ class BadalonaGame {
     }
   }
 
+  private setupGlassShardPool() {
+    // Crisp flat triangular tempered-glass shard geometry
+    const geo = new THREE.ConeGeometry(0.11, 0.018, 3);
+    for (let i = 0; i < 140; i++) {
+      const mat = new THREE.MeshPhysicalMaterial({
+        color: i % 3 === 0 ? '#ffffff' : '#c8eeff',
+        emissive: new THREE.Color('#bae6fd'),
+        emissiveIntensity: 0.28,
+        transparent: true,
+        opacity: 0.82,
+        roughness: 0.05,
+        metalness: 0.15,
+        clearcoat: 1.0,
+        side: THREE.DoubleSide,
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.glassShardPool.push({
+        mesh,
+        mat,
+        life: 0,
+        maxLife: 2.2,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        rvx: 0,
+        rvy: 0,
+        rvz: 0,
+      });
+    }
+  }
+
+  private spawnGlassShards(
+    stopPos: THREE.Vector3,
+    stopRotY: number,
+    carVelX: number,
+    carVelZ: number,
+    intensity: number
+  ) {
+    const cosR = Math.cos(stopRotY);
+    const sinR = Math.sin(stopRotY);
+    const targetCount = Math.min(95, Math.round(52 + intensity * 34));
+    let spawned = 0;
+
+    for (const sh of this.glassShardPool) {
+      if (sh.life > 0) continue;
+      const maxLife = 1.6 + Math.random() * 1.1;
+      sh.life = maxLife;
+      sh.maxLife = maxLife;
+      sh.mesh.visible = true;
+
+      // Distribute shards across the 3 rear glass panes (lz = -0.62) and 2 side windscreens (lx = +-1.60)
+      let lx: number;
+      let lz: number;
+      if (Math.random() < 0.64) {
+        lx = (Math.random() - 0.5) * 3.1;
+        lz = -0.62 + (Math.random() - 0.5) * 0.08;
+      } else {
+        lx = Math.random() < 0.5 ? -1.60 : 1.60;
+        lz = -0.58 + Math.random() * 1.0;
+      }
+      const ly = 0.22 + Math.random() * 2.18;
+
+      const wx = stopPos.x + lx * cosR + lz * sinR;
+      const wz = stopPos.z - lx * sinR + lz * cosR;
+      sh.mesh.position.set(wx, stopPos.y + ly, wz);
+      sh.mesh.rotation.set(
+        Math.random() * Math.PI * 2,
+        Math.random() * Math.PI * 2,
+        Math.random() * Math.PI * 2
+      );
+      const sc = 0.55 + Math.random() * 1.35;
+      sh.mesh.scale.set(sc, 1, sc * (0.65 + Math.random() * 0.8));
+
+      const burst = (1.8 + Math.random() * 4.8) * (0.65 + intensity * 0.45);
+      const ang = Math.random() * Math.PI * 2;
+      sh.vx = carVelX * (0.35 + Math.random() * 0.35) + Math.cos(ang) * burst;
+      sh.vy = 0.8 + Math.random() * 3.6;
+      sh.vz = carVelZ * (0.35 + Math.random() * 0.35) + Math.sin(ang) * burst;
+
+      sh.rvx = (Math.random() - 0.5) * 22;
+      sh.rvy = (Math.random() - 0.5) * 22;
+      sh.rvz = (Math.random() - 0.5) * 22;
+      sh.mat.opacity = 0.86;
+
+      spawned++;
+      if (spawned >= targetCount) break;
+    }
+  }
+
   private updateProgress(pct: number, text: string) {
     this.loadingBar.style.width = `${pct}%`;
     this.loadingStatus.textContent = text;
@@ -396,8 +502,18 @@ class BadalonaGame {
     const snapped = this.snapToNearestRoad(startSpot.x, startSpot.z, startSpot.heading);
 
     const supercar = new Vehicle('supercar', '#dc2626');
+    supercar.setOccupied(true);
     supercar.placeAt(snapped.x, snapped.z, snapped.heading, this.elevation);
     this.scene.add(supercar.root);
+    this.primaryCar = supercar;
+
+    // Sport Motorcycle parked right beside the Supercar on Av. Martí Pujol (press F or B / click Moto anytime!)
+    const moto = new Vehicle('moto', '#0284c7');
+    const rightX = Math.cos(snapped.heading) * 2.8;
+    const rightZ = -Math.sin(snapped.heading) * 2.8;
+    moto.placeAt(snapped.x + rightX, snapped.z + rightZ, snapped.heading, this.elevation);
+    this.scene.add(moto.root);
+    this.moto = moto;
 
     const taxi = new Vehicle('taxi');
     taxi.placeAt(snapped.x + 8, snapped.z + 4, snapped.heading, this.elevation);
@@ -412,7 +528,7 @@ class BadalonaGame {
     );
     this.scene.add(suv.root);
 
-    this.vehicles.push(supercar, taxi, suv);
+    this.vehicles.push(supercar, moto, taxi, suv);
     this.activeVehicle = supercar;
     this.inVehicle = true;
 
@@ -515,7 +631,10 @@ class BadalonaGame {
       }
 
       if (this.activeVehicle && this.activeVehicle.backfireEvent !== 'none') {
-        this.sound.playBackfire(this.activeVehicle.backfireEvent === 'double');
+        this.sound.playBackfire(
+          this.activeVehicle.backfireEvent === 'double',
+          this.activeVehicle.isMoto
+        );
         this.activeVehicle.backfireEvent = 'none';
       }
 
@@ -530,9 +649,11 @@ class BadalonaGame {
     if (this.inDrone) return;
     if (this.inVehicle && this.activeVehicle) {
       const v = this.activeVehicle;
+      v.setOccupied(false);
       v.speed *= 0.2;
-      const sideX = -Math.cos(v.heading) * 2.2;
-      const sideZ = Math.sin(v.heading) * 2.2;
+      const sideOffset = v.isMoto ? 1.25 : 2.2;
+      const sideX = -Math.cos(v.heading) * sideOffset;
+      const sideZ = Math.sin(v.heading) * sideOffset;
       const safe = this.chunks.collider.resolveCircle(
         v.position.x + sideX,
         v.position.z + sideZ,
@@ -551,13 +672,71 @@ class BadalonaGame {
     } else {
       const nearest = this.findNearbyVehicle();
       if (nearest) {
+        for (const v of this.vehicles) v.setOccupied(v === nearest);
         this.activeVehicle = nearest;
         this.inVehicle = true;
         this.player.root.visible = false;
-        this.orbitDist = 7.4;
+        this.orbitDist = nearest.isMoto ? 5.4 : 7.4;
         this.orbitYawOffset = 0;
       }
     }
+  }
+
+  /**
+   * Instant switch / summon between the Sport Motorcycle (Badalona Moto 1000RR) and the GT Supercar
+   * via the top-right '🏍️ Moto' button or 'B' key!
+   */
+  private toggleMoto() {
+    if (this.inDrone) {
+      this.inDrone = false;
+      this.drone.root.visible = false;
+      this.hud.setDroneActive(false);
+    }
+
+    const curPos =
+      this.inVehicle && this.activeVehicle
+        ? this.activeVehicle.position.clone()
+        : this.player.position.clone();
+    const curHeading =
+      this.inVehicle && this.activeVehicle ? this.activeVehicle.heading : this.player.heading;
+
+    const switchingToCar = Boolean(this.inVehicle && this.activeVehicle?.isMoto);
+    const targetVehicle = switchingToCar ? this.primaryCar : this.moto;
+
+    // Park the previous vehicle cleanly 2.6m to the side so they don't overlap!
+    if (this.inVehicle && this.activeVehicle && this.activeVehicle !== targetVehicle) {
+      const prev = this.activeVehicle;
+      prev.setOccupied(false);
+      prev.velX = 0;
+      prev.velZ = 0;
+      prev.speed = 0;
+      const parkSide = switchingToCar ? -2.4 : 2.6;
+      const px = curPos.x + Math.cos(curHeading) * parkSide;
+      const pz = curPos.z - Math.sin(curHeading) * parkSide;
+      const safePark = this.chunks.collider.resolveCircle(px, pz, prev.isMoto ? 0.55 : 1.05);
+      prev.placeAt(safePark.x, safePark.z, curHeading, this.elevation);
+    }
+
+    for (const v of this.vehicles) v.setOccupied(v === targetVehicle);
+
+    // If the target vehicle is farther than 8m away, summon it right under the player facing forward!
+    const distSq =
+      (targetVehicle.position.x - curPos.x) ** 2 + (targetVehicle.position.z - curPos.z) ** 2;
+    if (distSq > 8 * 8 || !this.inVehicle) {
+      const safeRide = this.chunks.collider.resolveCircle(
+        curPos.x,
+        curPos.z,
+        targetVehicle.isMoto ? 0.55 : 1.05
+      );
+      targetVehicle.placeAt(safeRide.x, safeRide.z, curHeading, this.elevation);
+    }
+
+    this.activeVehicle = targetVehicle;
+    this.inVehicle = true;
+    this.player.root.visible = false;
+    this.carTurboActive = false;
+    this.orbitDist = targetVehicle.isMoto ? 5.4 : 7.4;
+    this.orbitYawOffset = 0;
   }
 
   private findNearbyVehicle(): Vehicle | null {
@@ -638,6 +817,7 @@ class BadalonaGame {
           this.lastWTapTime = now;
         }
         if (code === 'KeyV') this.toggleDroneMode();
+        if (code === 'KeyB') this.toggleMoto();
         if (code === 'KeyR' && this.inVehicle && !this.inDrone && this.activeVehicle) {
           this.activeVehicle.resetUpright(this.elevation);
         }
@@ -659,7 +839,7 @@ class BadalonaGame {
         }
         if (code === 'KeyC') this.cycleCamera();
         if (code === 'KeyT') this.cycleTime();
-        if (code === 'KeyK') this.sound.playHorn();
+        if (code === 'KeyK') this.sound.playHorn(Boolean(this.activeVehicle?.isMoto));
         if (code === 'KeyL' && this.activeVehicle) {
           this.activeVehicle.setHeadlights(!this.activeVehicle.headlightsOn);
         }
@@ -807,6 +987,7 @@ class BadalonaGame {
         if (!sport) this.carTurboActive = false;
       }
     });
+    document.getElementById('btn-moto')!.addEventListener('click', () => this.toggleMoto());
     document.getElementById('btn-drone')!.addEventListener('click', () => this.toggleDroneMode());
     document.getElementById('btn-time')!.addEventListener('click', () => this.cycleTime());
     document.getElementById('btn-cam')!.addEventListener('click', () => this.cycleCamera());
@@ -890,7 +1071,10 @@ class BadalonaGame {
       }
 
       if (this.activeVehicle && this.activeVehicle.backfireEvent !== 'none') {
-        this.sound.playBackfire(this.activeVehicle.backfireEvent === 'double');
+        this.sound.playBackfire(
+          this.activeVehicle.backfireEvent === 'double',
+          this.activeVehicle.isMoto
+        );
         this.activeVehicle.backfireEvent = 'none';
       }
 
@@ -911,6 +1095,7 @@ class BadalonaGame {
           steer,
           handbrake: space || m.handbrake,
           turbo: this.carTurboActive || m.turbo,
+          wheelie: shift,
         },
         this.elevation,
         this.chunks.collider,
@@ -951,24 +1136,67 @@ class BadalonaGame {
         }
       );
 
+      // Destructible glass bus shelters (marquesinas): shatter into 3D glass shards + glass-break audio!
+      this.chunks.updateDynamicBusStops(
+        dt,
+        this.activeVehicle.position,
+        this.activeVehicle.heading,
+        this.activeVehicle.velX,
+        this.activeVehicle.velZ,
+        (glassIntensity, stopPos, stopRotY) => {
+          if (!this.activeVehicle) return;
+          this.sound.playGlassShatter(glassIntensity);
+          this.spawnGlassShards(
+            stopPos,
+            stopRotY,
+            this.activeVehicle.velX,
+            this.activeVehicle.velZ,
+            glassIntensity
+          );
+        },
+        (strength, hitPos, hitNormal) => {
+          if (!this.activeVehicle) return;
+          this.activeVehicle.applyObstacleImpact(strength * 0.72, hitPos);
+          if (strength > 0.2) {
+            this.sound.playCrash(Math.min(0.85, strength * 0.7));
+            this.spawnCollisionSparks(
+              hitPos,
+              hitNormal,
+              Math.min(1.0, strength),
+              Math.round(4 + strength * 12)
+            );
+          }
+          this.cameraShake = Math.max(this.cameraShake, Math.min(1.15, 0.18 + strength * 0.78));
+        }
+      );
+
       if (this.activeVehicle.drifting) {
         this.smokeTimer += dt;
         if (this.smokeTimer > 0.03) {
           this.smokeTimer = 0;
           const v = this.activeVehicle;
-          const rx = Math.cos(v.heading) * 0.85;
-          const rz = -Math.sin(v.heading) * 0.85;
-          const bx = v.position.x + Math.sin(v.heading) * 1.45;
-          const bz = v.position.z + Math.cos(v.heading) * 1.45;
-          // Dual rear tire drift smoke!
-          this.spawnSmoke(bx + rx, v.position.y, bz + rz);
-          this.spawnSmoke(bx - rx, v.position.y, bz - rz);
+          if (v.isMoto) {
+            // Single rear tire on the motorcycle -> single centered smoke column!
+            const bx = v.position.x + Math.sin(v.heading) * 0.72;
+            const bz = v.position.z + Math.cos(v.heading) * 0.72;
+            this.spawnSmoke(bx, v.position.y, bz);
+          } else {
+            const rx = Math.cos(v.heading) * 0.85;
+            const rz = -Math.sin(v.heading) * 0.85;
+            const bx = v.position.x + Math.sin(v.heading) * 1.45;
+            const bz = v.position.z + Math.cos(v.heading) * 1.45;
+            // Dual rear tire drift smoke!
+            this.spawnSmoke(bx + rx, v.position.y, bz + rz);
+            this.spawnSmoke(bx - rx, v.position.y, bz - rz);
+          }
         }
       }
 
-      // Subtle speed FOV (62 deg at rest -> 72 deg at 300 km/h) to boost peripheral speed sensation without making the car look far away
+      // Subtle speed FOV (62 deg at rest -> 74 deg at 400 km/h) to boost peripheral speed sensation without making the vehicle look far away
       const kmh = Math.abs(this.activeVehicle.speed) * 3.6;
-      const targetFov = 62 + Math.min(10, (kmh / 300) * 10);
+      const maxFovRef = this.activeVehicle.isMoto ? 400 : 300;
+      const maxFovAdd = this.activeVehicle.isMoto ? 12 : 10;
+      const targetFov = 62 + Math.min(maxFovAdd, (kmh / maxFovRef) * maxFovAdd);
       if (Math.abs(this.camera.fov - targetFov) > 0.05) {
         this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, Math.min(1, dt * 6));
         this.camera.updateProjectionMatrix();
@@ -998,7 +1226,10 @@ class BadalonaGame {
       }
 
       if (this.activeVehicle && this.activeVehicle.backfireEvent !== 'none') {
-        this.sound.playBackfire(this.activeVehicle.backfireEvent === 'double');
+        this.sound.playBackfire(
+          this.activeVehicle.backfireEvent === 'double',
+          this.activeVehicle.isMoto
+        );
         this.activeVehicle.backfireEvent = 'none';
       }
 
@@ -1024,7 +1255,8 @@ class BadalonaGame {
         this.activeVehicle.turboActive,
         Math.abs(this.activeVehicle.speed) * 3.6,
         this.activeVehicle.scrapeIntensity,
-        this.activeVehicle.driftIntensity
+        this.activeVehicle.driftIntensity,
+        this.activeVehicle.isMoto
       );
       focusPos = this.activeVehicle.position;
       focusHeading = this.activeVehicle.heading;
@@ -1070,7 +1302,10 @@ class BadalonaGame {
       }
 
       if (this.activeVehicle && this.activeVehicle.backfireEvent !== 'none') {
-        this.sound.playBackfire(this.activeVehicle.backfireEvent === 'double');
+        this.sound.playBackfire(
+          this.activeVehicle.backfireEvent === 'double',
+          this.activeVehicle.isMoto
+        );
         this.activeVehicle.backfireEvent = 'none';
       }
 
@@ -1141,6 +1376,44 @@ class BadalonaGame {
       const frac = s.life / s.maxLife;
       s.mat.opacity = frac;
       s.mesh.scale.set(1, 1, 0.5 + frac * 0.9);
+    }
+
+    // Update glittering 3D shattered glass shards from broken bus shelters
+    for (const sh of this.glassShardPool) {
+      if (sh.life <= 0) continue;
+      sh.life -= dt;
+      if (sh.life <= 0) {
+        sh.mesh.visible = false;
+        continue;
+      }
+      sh.vy -= 19.5 * dt;
+      sh.mesh.position.x += sh.vx * dt;
+      sh.mesh.position.y += sh.vy * dt;
+      sh.mesh.position.z += sh.vz * dt;
+      sh.mesh.rotation.x += sh.rvx * dt;
+      sh.mesh.rotation.y += sh.rvy * dt;
+      sh.mesh.rotation.z += sh.rvz * dt;
+
+      const groundY = this.elevation.getHeight(sh.mesh.position.x, sh.mesh.position.z) + 0.54;
+      if (sh.mesh.position.y <= groundY) {
+        sh.mesh.position.y = groundY;
+        if (sh.vy < -1.1) {
+          sh.vy = -sh.vy * 0.34;
+        } else {
+          sh.vy = 0;
+          sh.mesh.rotation.x = THREE.MathUtils.lerp(sh.mesh.rotation.x, 0, Math.min(1, dt * 10));
+          sh.mesh.rotation.z = THREE.MathUtils.lerp(sh.mesh.rotation.z, 0, Math.min(1, dt * 10));
+        }
+        const damp = Math.exp(-8.5 * dt);
+        sh.vx *= damp;
+        sh.vz *= damp;
+        sh.rvx *= damp;
+        sh.rvy *= damp;
+        sh.rvz *= damp;
+      }
+      if (sh.life < 0.45) {
+        sh.mat.opacity = (sh.life / 0.45) * 0.85;
+      }
     }
 
     const sunDir =

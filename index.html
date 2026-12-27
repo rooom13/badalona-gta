@@ -63,6 +63,7 @@
               <option value="montgat_tunel">🚆 Estació & Túnel de Montgat</option>
             </select>
             <button id="btn-google3d" title="Activar Google Photorealistic 3D Tiles (requiere API key)">🌍 3D Real</button>
+            <button id="btn-moto" title="Montar en Moto Sport 1000RR / Cambiar a Coche (B)">🏍️ Moto</button>
             <button id="btn-drone" title="Activar / salir modo Dron libre (V)">🚁 Dron</button>
             <button id="btn-time" title="Cambiar hora del día (T)">☀️ Día</button>
             <button id="btn-cam" title="Cambiar cámara (C)">🎥 3ª Pers.</button>
@@ -201,7 +202,7 @@
                 <span id="hud-vehicle-name">Badalona GT Coupe</span>
                 <button id="btn-drive-mode" class="drive-mode-badge" title="Cambiar modo Normal / Sport (X)">NORMAL</button>
               </div>
-              <span class="hint-key">[X] Normal/Sport · [Q/E] Marchas · [G] Auto · [F] Bajar · [Espacio] Derrape</span>
+              <span class="hint-key" id="hud-vehicle-hint">[X] Normal/Sport · [Q/E] Marchas · [B] Moto · [F] Bajar · [Espacio] Derrape</span>
             </div>
           </div>
 
@@ -295,17 +296,17 @@
           </div>
           <div class="help-grid">
             <div class="help-col">
-              <h3>🚗 Conducción</h3>
+              <h3>🚗 Coche & 🏍️ Moto 1000RR</h3>
               <ul>
-                <li><kbd>W</kbd> / <kbd>↑</kbd> Acelerar (<kbd>W</kbd><kbd>W</kbd> Turbo 300 km/h en Sport)</li>
+                <li><kbd>W</kbd> / <kbd>↑</kbd> Acelerar (<kbd>W</kbd><kbd>W</kbd> Turbo +300 km/h en Sport)</li>
+                <li><kbd>B</kbd> Cambiar al instante entre <strong>Moto 1000RR</strong> (tumbada en curvas) y <strong>Coche</strong></li>
+                <li><kbd>Espacio</kbd> Freno de mano / Derrape · <kbd>Shift</kbd> + <kbd>W</kbd> <strong>Caballito</strong> en Moto</li>
                 <li><kbd>X</kbd> Alternar modo <strong>Normal</strong> (defecto) / <strong>Sport</strong></li>
                 <li><kbd>S</kbd> / <kbd>↓</kbd> Frenar / Marcha atrás</li>
-                <li><kbd>A</kbd> <kbd>D</kbd> / <kbd>←</kbd> <kbd>→</kbd> Girar</li>
+                <li><kbd>A</kbd> <kbd>D</kbd> / <kbd>←</kbd> <kbd>→</kbd> Girar / Inclinarse en curva</li>
                 <li><kbd>Q</kbd> Bajar marcha · <kbd>E</kbd> Subir marcha · <kbd>G</kbd> Auto (<kbd>A</kbd>, <kbd>R</kbd>, <kbd>N</kbd>, <kbd>1</kbd>–<kbd>6</kbd>)</li>
-                <li><kbd>Espacio</kbd> Freno de mano / Derrape</li>
-                <li><kbd>F</kbd> Salir / Entrar al coche</li>
-                <li><kbd>L</kbd> Encender / apagar faros</li>
-                <li><kbd>K</kbd> Claxon</li>
+                <li><kbd>F</kbd> Salir / Entrar al vehículo · <kbd>R</kbd> Enderezar</li>
+                <li><kbd>L</kbd> Encender / apagar faros · <kbd>K</kbd> Claxon</li>
               </ul>
             </div>
             <div class="help-col">

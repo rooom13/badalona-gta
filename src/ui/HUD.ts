@@ -48,7 +48,9 @@ export class HUD {
   private droneHudEl = document.getElementById('drone-hud')!;
   private droneSpeedEl = document.getElementById('hud-drone-speed')!;
   private droneAltEl = document.getElementById('hud-drone-alt')!;
+  private btnMoto = document.getElementById('btn-moto')!;
   private btnDrone = document.getElementById('btn-drone')!;
+  private vehicleHintEl = document.getElementById('hud-vehicle-hint')!;
   private speedEl = document.getElementById('hud-speed')!;
   private rpmNumEl = document.getElementById('hud-rpm-num')!;
   private gearEl = document.getElementById('hud-gear')!;
@@ -283,6 +285,10 @@ export class HUD {
       this.barrioEl.textContent = this.findBarrioAndCity(state.x, state.z);
     }
 
+    const ridingMoto = Boolean(!state.inDrone && state.inVehicle && state.activeVehicle?.isMoto);
+    this.btnMoto.textContent = ridingMoto ? '🚗 Coche' : '🏍️ Moto';
+    this.btnMoto.style.borderColor = ridingMoto ? 'rgba(56, 189, 248, 0.9)' : '';
+
     if (state.inDrone) {
       this.vehicleHudEl.classList.add('hidden');
       this.footHudEl.classList.add('hidden');
@@ -296,13 +302,19 @@ export class HUD {
       this.vehicleHudEl.classList.remove('hidden');
       this.footHudEl.classList.add('hidden');
       this.droneHudEl.classList.add('hidden');
+      const vIcon = v.isMoto ? '🏍️' : v.sportMode ? '🏎️' : '🚗';
       this.modeEl.textContent = v.turboActive
         ? `🔥 TURBO NITRO · ${v.name}`
-        : v.sportMode
-          ? `🏎️ SPORT · ${v.name}`
-          : `🚗 NORMAL · ${v.name}`;
+        : v.wheelieActive
+          ? `🔥 CABALLITO · ${v.name}`
+          : v.sportMode
+            ? `${vIcon} SPORT · ${v.name}`
+            : `${vIcon} NORMAL · ${v.name}`;
       this.driveModeBtnEl.textContent = v.sportMode ? 'SPORT' : 'NORMAL';
       this.driveModeBtnEl.classList.toggle('sport', v.sportMode);
+      this.vehicleHintEl.textContent = v.isMoto
+        ? '[X] Normal/Sport · [Espacio] Derrape · [Shift+W] Caballito · [Q/E] Marchas · [B] Coche'
+        : '[X] Normal/Sport · [Q/E] Marchas · [B] Moto · [F] Bajar · [Espacio] Derrape';
 
       const kmh = Math.round(Math.abs(v.speed) * 3.6);
       this.speedEl.textContent = String(kmh);
@@ -318,8 +330,9 @@ export class HUD {
       this.gearEl.style.borderColor = atRedline ? '#ef4444' : v.turboActive ? '#38bdf8' : '';
       this.gearEl.style.color = atRedline ? '#fca5a5' : v.turboActive ? '#7dd3fc' : '';
 
-      // Update 270-degree Race Car Tachometer Arc, Needle & F1 Shift LEDs
-      const rpmFrac = Math.min(1, Math.max(0, v.rpmValue / 8500));
+      // Update 270-degree Tachometer Arc, Needle & F1 Shift LEDs (8.5k car redline / 13.8k sportbike redline!)
+      const maxRpmDial = v.isMoto ? 13800 : 8500;
+      const rpmFrac = Math.min(1, Math.max(0, v.rpmValue / maxRpmDial));
       const arcSpan = 395.84;
       this.rpmArcEl.setAttribute('stroke-dashoffset', (arcSpan * (1 - rpmFrac)).toFixed(1));
       this.rpmArcEl.setAttribute('stroke', v.turboActive ? 'url(#rpm-turbo-grad)' : 'url(#rpm-arc-grad)');
@@ -352,7 +365,7 @@ export class HUD {
       if (v.flipped) {
         this.interactEl.classList.remove('hidden');
         this.interactKeyEl.textContent = 'R';
-        this.interactTextEl.textContent = 'Enderezar coche';
+        this.interactTextEl.textContent = v.isMoto ? 'Levantar moto' : 'Enderezar coche';
       } else {
         this.interactEl.classList.add('hidden');
       }

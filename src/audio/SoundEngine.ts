@@ -11,6 +11,19 @@ export class SoundEngine {
   private engineOsc2: OscillatorNode | null = null;
   private engineGain: GainNode | null = null;
   private engineFilter: BiquadFilterNode | null = null;
+
+  // Dedicated 1000cc Crossplane / MotoGP Superbike Exhaust & Ram-Air Intake Synth
+  private motoOsc1: OscillatorNode | null = null;
+  private motoOsc2: OscillatorNode | null = null;
+  private motoIntakeOsc: OscillatorNode | null = null;
+  private motoIntakeFilter: BiquadFilterNode | null = null;
+  private motoIntakeGain: GainNode | null = null;
+  private motoGasFilter: BiquadFilterNode | null = null;
+  private motoGasGain: GainNode | null = null;
+  private motoPreDrive: GainNode | null = null;
+  private motoMidEq: BiquadFilterNode | null = null;
+  private motoLpFilter: BiquadFilterNode | null = null;
+  private motoMasterGain: GainNode | null = null;
   private screechGain: GainNode | null = null;
   private screechFilter: BiquadFilterNode | null = null;
   private screechOsc1: OscillatorNode | null = null;
@@ -204,6 +217,154 @@ export class SoundEngine {
     brownSrc.start();
     noiseSrc.start();
 
+    // === DEDICATED 1000CC CROSSPLANE / SUPERBIKE EXHAUST & RAM-AIR INTAKE SYNTH ===
+    // 1. 64-harmonic Fourier PeriodicWave of 4 real uneven combustion blowdown spikes
+    //    (Yamaha R1M Crossplane 270°-180°-90°-180° firing intervals over 720° 4-stroke cycle!)
+    const numHarm = 64;
+    const cpReal = new Float32Array(numHarm + 1);
+    const cpImag = new Float32Array(numHarm + 1);
+    const firingPhases = [0, 0.75 * Math.PI, 1.25 * Math.PI, 1.5 * Math.PI];
+    const cylWeights = [1.0, 0.91, 1.05, 0.94];
+    for (let n = 1; n <= numHarm; n++) {
+      const env = Math.pow(n, 0.28) * Math.exp(-0.046 * n);
+      let re = 0;
+      let im = 0;
+      for (let k = 0; k < 4; k++) {
+        const ang = n * firingPhases[k];
+        re += cylWeights[k] * Math.cos(ang);
+        im += cylWeights[k] * Math.sin(ang);
+      }
+      cpReal[n] = re * env;
+      cpImag[n] = im * env;
+    }
+    const crossplaneWave = this.ctx.createPeriodicWave(cpReal, cpImag, {
+      disableNormalization: false,
+    });
+
+    // 2. 48-harmonic Ram-Air Intake PeriodicWave (screams open under throttle at high RPM!)
+    const inReal = new Float32Array(49);
+    const inImag = new Float32Array(49);
+    for (let m = 1; m <= 12; m++) {
+      const n = m * 4; // 4 induction strokes per 720° cycle
+      const env = Math.pow(m, 0.38) * Math.exp(-0.18 * m);
+      inImag[n] = env;
+    }
+    const intakeWave = this.ctx.createPeriodicWave(inReal, inImag, {
+      disableNormalization: false,
+    });
+
+    this.motoPreDrive = this.ctx.createGain();
+    this.motoPreDrive.gain.value = 1.0;
+
+    this.motoOsc1 = this.ctx.createOscillator();
+    this.motoOsc1.setPeriodicWave(crossplaneWave);
+    this.motoOsc1.frequency.value = 11.5; // 720° cycle rate (~46 Hz firing pulse at 1,380 RPM idle)
+
+    this.motoOsc2 = this.ctx.createOscillator();
+    this.motoOsc2.setPeriodicWave(crossplaneWave);
+    this.motoOsc2.frequency.value = 11.55; // Slight dual-header detune for thick physical growl
+
+    const osc1Mix = this.ctx.createGain();
+    osc1Mix.gain.value = 0.72;
+    const osc2Mix = this.ctx.createGain();
+    osc2Mix.gain.value = 0.54;
+    this.motoOsc1.connect(osc1Mix);
+    this.motoOsc2.connect(osc2Mix);
+    osc1Mix.connect(this.motoPreDrive);
+    osc2Mix.connect(this.motoPreDrive);
+
+    // Turbulent exhaust gas blast fed INTO the non-linear waveshaper so it pulses with every cylinder stroke!
+    this.motoGasFilter = this.ctx.createBiquadFilter();
+    this.motoGasFilter.type = 'bandpass';
+    this.motoGasFilter.frequency.value = 420;
+    this.motoGasFilter.Q.value = 1.35;
+    this.motoGasGain = this.ctx.createGain();
+    this.motoGasGain.gain.value = 0.24;
+    noiseSrc.connect(this.motoGasFilter);
+    this.motoGasFilter.connect(this.motoGasGain);
+    this.motoGasGain.connect(this.motoPreDrive);
+
+    // Asymmetric combustion shockwave distortion (2x oversampled for zero high-RPM digital aliasing)
+    const shaper = this.ctx.createWaveShaper();
+    const curveLen = 2048;
+    const curve = new Float32Array(curveLen);
+    for (let i = 0; i < curveLen; i++) {
+      const x = (i / (curveLen - 1)) * 2 - 1;
+      curve[i] = x >= 0 ? Math.tanh(x * 3.45) : Math.tanh(x * 2.05) * 0.86;
+    }
+    shaper.curve = curve;
+    shaper.oversample = '2x';
+    this.motoPreDrive.connect(shaper);
+
+    // Physical 1.1m Titanium Akrapovic Exhaust Pipe Waveguide Reflection (2.2ms damped comb resonator)
+    const pipeSum = this.ctx.createGain();
+    pipeSum.gain.value = 0.78;
+    shaper.connect(pipeSum);
+
+    const pipeDelay = this.ctx.createDelay(0.02);
+    pipeDelay.delayTime.value = 0.0022;
+    const pipeDamp = this.ctx.createBiquadFilter();
+    pipeDamp.type = 'lowpass';
+    pipeDamp.frequency.value = 2900;
+    const pipeFb = this.ctx.createGain();
+    pipeFb.gain.value = 0.28;
+    const pipeWet = this.ctx.createGain();
+    pipeWet.gain.value = 0.36;
+    shaper.connect(pipeDelay);
+    pipeDelay.connect(pipeDamp);
+    pipeDamp.connect(pipeFb);
+    pipeFb.connect(pipeDelay);
+    pipeDamp.connect(pipeWet);
+    pipeWet.connect(pipeSum);
+
+    // 3-Stage Superbike Acoustic Formant EQ:
+    // A) Deep chest-thumping exhaust resonance (118 Hz +8.5 dB — eliminates any thin/moped buzz!)
+    const bassEq = this.ctx.createBiquadFilter();
+    bassEq.type = 'peaking';
+    bassEq.frequency.value = 118;
+    bassEq.Q.value = 1.35;
+    bassEq.gain.value = 8.5;
+
+    // B) Hollow titanium canister midrange bark (520..780 Hz)
+    this.motoMidEq = this.ctx.createBiquadFilter();
+    this.motoMidEq.type = 'peaking';
+    this.motoMidEq.frequency.value = 540;
+    this.motoMidEq.Q.value = 1.85;
+    this.motoMidEq.gain.value = 4.8;
+
+    // C) Dynamic throttle-sensitive exhaust lowpass
+    this.motoLpFilter = this.ctx.createBiquadFilter();
+    this.motoLpFilter.type = 'lowpass';
+    this.motoLpFilter.frequency.value = 950;
+    this.motoLpFilter.Q.value = 1.55;
+
+    this.motoMasterGain = this.ctx.createGain();
+    this.motoMasterGain.gain.value = 0;
+
+    pipeSum.connect(bassEq);
+    bassEq.connect(this.motoMidEq);
+    this.motoMidEq.connect(this.motoLpFilter);
+    this.motoLpFilter.connect(this.motoMasterGain);
+
+    // Parallel Ram-Air Airbox Induction Howl (wails under open throttle above 5,000 RPM!)
+    this.motoIntakeOsc = this.ctx.createOscillator();
+    this.motoIntakeOsc.setPeriodicWave(intakeWave);
+    this.motoIntakeOsc.frequency.value = 11.5;
+    this.motoIntakeFilter = this.ctx.createBiquadFilter();
+    this.motoIntakeFilter.type = 'bandpass';
+    this.motoIntakeFilter.frequency.value = 1100;
+    this.motoIntakeFilter.Q.value = 2.1;
+    this.motoIntakeGain = this.ctx.createGain();
+    this.motoIntakeGain.gain.value = 0;
+    this.motoIntakeOsc.connect(this.motoIntakeFilter);
+    this.motoIntakeFilter.connect(this.motoIntakeGain);
+    this.motoIntakeGain.connect(this.motoMasterGain);
+
+    this.motoMasterGain.connect(this.masterGain);
+    this.motoOsc1.start();
+    this.motoOsc2.start();
+    this.motoIntakeOsc.start();
+
     this.initialized = true;
   }
 
@@ -222,7 +383,8 @@ export class SoundEngine {
     turbo = false,
     speedKmh = 0,
     scrapeIntensity = 0,
-    driftIntensity = 0
+    driftIntensity = 0,
+    isMoto = false
   ) {
     if (
       !this.initialized ||
@@ -251,6 +413,7 @@ export class SoundEngine {
     const now = this.ctx.currentTime;
     if (!inVehicle) {
       this.engineGain.gain.setTargetAtTime(0, now, 0.08);
+      if (this.motoMasterGain) this.motoMasterGain.gain.setTargetAtTime(0, now, 0.08);
       this.screechGain.gain.setTargetAtTime(0, now, 0.06);
       this.screechToneGain.gain.setTargetAtTime(0, now, 0.06);
       this.scrapeGain.gain.setTargetAtTime(0, now, 0.04);
@@ -262,11 +425,78 @@ export class SoundEngine {
       return;
     }
 
-    const baseFreq = 46 + rpm * 138;
-    this.engineOsc1.frequency.setTargetAtTime(baseFreq, now, 0.04);
-    this.engineOsc2.frequency.setTargetAtTime(baseFreq * 1.98, now, 0.04);
-    this.engineFilter.frequency.setTargetAtTime(210 + rpm * 950 + throttle * 350, now, 0.05);
-    this.engineGain.gain.setTargetAtTime(0.11 + throttle * 0.09 + rpm * 0.05, now, 0.05);
+    if (
+      isMoto &&
+      this.motoOsc1 &&
+      this.motoOsc2 &&
+      this.motoIntakeOsc &&
+      this.motoIntakeFilter &&
+      this.motoIntakeGain &&
+      this.motoGasFilter &&
+      this.motoGasGain &&
+      this.motoPreDrive &&
+      this.motoMidEq &&
+      this.motoLpFilter &&
+      this.motoMasterGain
+    ) {
+      // Mute 4-wheel car synth cleanly
+      this.engineGain.gain.setTargetAtTime(0, now, 0.04);
+
+      // True 1,350..13,500 RPM -> 720° 4-stroke cycle frequency (11.25 Hz idle -> 112.5 Hz redline!)
+      const normRpm = Math.max(0, Math.min(1, (rpm - 0.11) / 0.89));
+      const realRpm = 1350 + normRpm * 12150;
+      // Subtle combustion cycle-to-cycle micro-instability (lumpy race-cam chop at idle!)
+      const idleChop =
+        (1 - Math.min(1, normRpm * 4.5)) *
+        (1 - throttle * 0.7) *
+        (Math.sin(now * 47.0) * 0.42 + (Math.random() - 0.5) * 0.55);
+      const fCycle = Math.max(9.5, realRpm / 120 + idleChop);
+
+      this.motoOsc1.frequency.setTargetAtTime(fCycle, now, 0.022);
+      this.motoOsc2.frequency.setTargetAtTime(fCycle * 1.0045, now, 0.024);
+      this.motoIntakeOsc.frequency.setTargetAtTime(fCycle, now, 0.022);
+
+      // Non-linear waveshaper drive slams harder when cracking the throttle open!
+      const drive = 0.82 + throttle * 1.15 + normRpm * 0.52;
+      this.motoPreDrive.gain.setTargetAtTime(drive, now, 0.025);
+
+      // Pulsed combustion gas blast scales with RPM & load (plus raspy overrun snarl off-throttle!)
+      const overrunRasp = throttle < 0.05 && normRpm > 0.25 ? 0.22 : 0;
+      this.motoGasFilter.frequency.setTargetAtTime(320 + normRpm * 1750 + throttle * 420, now, 0.03);
+      this.motoGasGain.gain.setTargetAtTime(0.18 + throttle * 0.26 + normRpm * 0.18 + overrunRasp, now, 0.03);
+
+      // Titanium canister mid-bark & wide-open throttle lowpass sweep up to 6.2 kHz scream!
+      this.motoMidEq.frequency.setTargetAtTime(500 + normRpm * 280, now, 0.04);
+      const lpCutoff = 680 + Math.pow(normRpm, 1.15) * 3900 + throttle * (1150 + normRpm * 950);
+      this.motoLpFilter.frequency.setTargetAtTime(lpCutoff, now, 0.03);
+
+      // Ram-Air Airbox induction howl swells aggressively under throttle!
+      this.motoIntakeFilter.frequency.setTargetAtTime(860 + normRpm * 1850, now, 0.03);
+      const intakeVol = Math.pow(throttle, 0.75) * (0.08 + normRpm * 0.28);
+      this.motoIntakeGain.gain.setTargetAtTime(intakeVol, now, 0.025);
+
+      // Heavy fuel-starvation / choke ("se ahoga al corte") when pinned at gear ceiling without upshifting!
+      const atLimiter = normRpm > 0.945 && throttle > 0.25;
+      const chokeWave = Math.sin(now * 98) + 0.5 * Math.sin(now * 163);
+      const limiterChop = atLimiter ? (chokeWave < 0.05 ? 0.14 : 0.92) : 1.0;
+      if (atLimiter) {
+        // Drop filter cutoff during choke cycles so the engine audibly bogs/suffocates until upshift!
+        this.motoLpFilter.frequency.setTargetAtTime(
+          chokeWave < 0.05 ? 720 : lpCutoff * 0.85,
+          now,
+          0.008
+        );
+      }
+      const targetOut = (0.19 + throttle * 0.14 + normRpm * 0.10) * limiterChop;
+      this.motoMasterGain.gain.setTargetAtTime(targetOut, now, atLimiter ? 0.006 : 0.035);
+    } else {
+      if (this.motoMasterGain) this.motoMasterGain.gain.setTargetAtTime(0, now, 0.04);
+      const baseFreq = 46 + rpm * 138;
+      this.engineOsc1.frequency.setTargetAtTime(baseFreq, now, 0.035);
+      this.engineOsc2.frequency.setTargetAtTime(baseFreq * 1.98, now, 0.035);
+      this.engineFilter.frequency.setTargetAtTime(210 + rpm * 950 + throttle * 350, now, 0.045);
+      this.engineGain.gain.setTargetAtTime(0.11 + throttle * 0.09 + rpm * 0.05, now, 0.045);
+    }
 
     // Audible, realistic rubber tire screech modulated by slip intensity & speed!
     const slip = drifting ? Math.max(0.35, driftIntensity) : 0;
@@ -315,30 +545,31 @@ export class SoundEngine {
   }
 
   /**
-   * Crisp anti-lag / rev-limiter exhaust backfire pop & crackle ("petardeo") on gear shifts!
+   * Crisp anti-lag / quickshifter exhaust backfire pop & crackle ("petardeo") on gear shifts!
    */
-  public playBackfire(doublePop = false) {
+  public playBackfire(doublePop = false, isMoto = false) {
     if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
     const triggerPop = (delaySec: number, gainPeak: number) => {
       if (!this.ctx || !this.masterGain) return;
       const t0 = this.ctx.currentTime + delaySec;
 
-      // Sharp noise crack
-      const len = Math.floor(this.ctx.sampleRate * 0.085);
+      // Sharp noise crack (snappier & higher titanium resonance on Moto Akrapovic quickshifter!)
+      const dur = isMoto ? 0.068 : 0.085;
+      const len = Math.floor(this.ctx.sampleRate * dur);
       const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
       const d = buf.getChannelData(0);
       for (let i = 0; i < len; i++) {
-        d[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.22));
+        d[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * (isMoto ? 0.18 : 0.22)));
       }
       const src = this.ctx.createBufferSource();
       src.buffer = buf;
       const bp = this.ctx.createBiquadFilter();
       bp.type = 'bandpass';
-      bp.frequency.value = 520 + Math.random() * 260;
-      bp.Q.value = 0.9;
+      bp.frequency.value = (isMoto ? 820 : 520) + Math.random() * (isMoto ? 420 : 260);
+      bp.Q.value = isMoto ? 1.35 : 0.9;
       const g = this.ctx.createGain();
-      g.gain.setValueAtTime(gainPeak, t0);
-      g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.085);
+      g.gain.setValueAtTime(gainPeak * (isMoto ? 1.15 : 1.0), t0);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
       src.connect(bp);
       bp.connect(g);
       g.connect(this.masterGain);
@@ -346,16 +577,16 @@ export class SoundEngine {
 
       // Punchy exhaust thump
       const osc = this.ctx.createOscillator();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(195, t0);
-      osc.frequency.exponentialRampToValueAtTime(48, t0 + 0.075);
+      osc.type = isMoto ? 'sawtooth' : 'triangle';
+      osc.frequency.setValueAtTime(isMoto ? 245 : 195, t0);
+      osc.frequency.exponentialRampToValueAtTime(isMoto ? 56 : 48, t0 + (isMoto ? 0.06 : 0.075));
       const og = this.ctx.createGain();
-      og.gain.setValueAtTime(gainPeak * 0.85, t0);
-      og.gain.exponentialRampToValueAtTime(0.001, t0 + 0.08);
+      og.gain.setValueAtTime(gainPeak * 0.88, t0);
+      og.gain.exponentialRampToValueAtTime(0.001, t0 + (isMoto ? 0.065 : 0.08));
       osc.connect(og);
       og.connect(this.masterGain);
       osc.start(t0);
-      osc.stop(t0 + 0.085);
+      osc.stop(t0 + (isMoto ? 0.07 : 0.085));
     };
 
     triggerPop(0, 0.48);
@@ -502,6 +733,109 @@ export class SoundEngine {
     hitBang(0.14, 0.42, 780, 0.16);
   }
 
+  /**
+   * Realistic shattering tempered glass ("sonido de cristales rotos") when smashing a glass bus shelter:
+   * 1. Sharp brittle glass-pane crack snap
+   * 2. Wide high-frequency crystalline fracture burst
+   * 3. Inharmonic high glass bell modes (2.7 kHz - 9.4 kHz)
+   * 4. Cascading shower of broken glass shards tinkling across the pavement
+   */
+  public playGlassShatter(intensity = 1.0) {
+    this.unlock();
+    if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
+    const clamped = Math.min(1.35, Math.max(0.45, intensity));
+    const now = this.ctx.currentTime;
+    const sr = this.ctx.sampleRate;
+
+    // 1. Initial tempered-glass pane tension snap + frame thud
+    const snap = this.ctx.createOscillator();
+    snap.type = 'triangle';
+    snap.frequency.setValueAtTime(1080, now);
+    snap.frequency.exponentialRampToValueAtTime(210, now + 0.055);
+    const snapGain = this.ctx.createGain();
+    snapGain.gain.setValueAtTime(0.55 * clamped, now);
+    snapGain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+    snap.connect(snapGain);
+    snapGain.connect(this.masterGain);
+    snap.start(now);
+    snap.stop(now + 0.065);
+
+    // 2. Main crystalline fracture burst (spiky modulated high-frequency crackle)
+    const burstDur = 0.34;
+    const burstLen = Math.floor(sr * burstDur);
+    const burstBuf = this.ctx.createBuffer(1, burstLen, sr);
+    const bd = burstBuf.getChannelData(0);
+    for (let i = 0; i < burstLen; i++) {
+      const env = Math.exp(-i / (burstLen * 0.24));
+      // Spiky cubic random distribution gives crisp brittle crackle rather than soft hiss
+      const r = Math.random() * 2 - 1;
+      const spike = Math.random() < 0.14 ? 2.1 : 0.75;
+      bd[i] = r * Math.abs(r) * env * spike;
+    }
+    const burstSrc = this.ctx.createBufferSource();
+    burstSrc.buffer = burstBuf;
+    const hp = this.ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.value = 2400;
+    hp.Q.value = 0.9;
+    const peak = this.ctx.createBiquadFilter();
+    peak.type = 'peaking';
+    peak.frequency.value = 5400;
+    peak.Q.value = 1.4;
+    peak.gain.value = 7.5;
+    const bg = this.ctx.createGain();
+    bg.gain.setValueAtTime(0.88 * clamped, now);
+    bg.gain.exponentialRampToValueAtTime(0.001, now + burstDur);
+    burstSrc.connect(hp);
+    hp.connect(peak);
+    peak.connect(bg);
+    bg.connect(this.masterGain);
+    burstSrc.start(now);
+
+    // 3. Primary inharmonic glass-pane resonant ring modes right at fracture
+    const primaryModes = [2780, 3640, 4890, 6150, 7480, 8820];
+    for (let i = 0; i < primaryModes.length; i++) {
+      const osc = this.ctx.createOscillator();
+      osc.type = i % 2 === 0 ? 'sine' : 'triangle';
+      const f = primaryModes[i] * (0.95 + Math.random() * 0.1);
+      const t0 = now + i * 0.004;
+      const d = 0.075 + Math.random() * 0.095;
+      osc.frequency.setValueAtTime(f, t0);
+      osc.frequency.exponentialRampToValueAtTime(f * 0.94, t0 + d);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime((0.18 - i * 0.018) * clamped, t0);
+      g.gain.exponentialRampToValueAtTime(0.0008, t0 + d);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + d + 0.01);
+    }
+
+    // 4. Cascading shower of tempered glass cubes tinkling & bouncing on the sidewalk (22 micro-shards)
+    const shardCount = 22;
+    for (let s = 0; s < shardCount; s++) {
+      const delay = 0.035 + Math.pow(Math.random(), 1.55) * 0.68;
+      const t0 = now + delay;
+      const shardDur = 0.024 + Math.random() * 0.045;
+      const freqA = 3300 + Math.random() * 6200;
+      const freqB = freqA * (1.31 + Math.random() * 0.24);
+      const amp = (0.06 + Math.random() * 0.11) * clamped * (1 - delay * 0.72);
+
+      for (const f of [freqA, freqB]) {
+        const osc = this.ctx.createOscillator();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(f, t0);
+        const g = this.ctx.createGain();
+        g.gain.setValueAtTime(Math.max(0.002, amp), t0);
+        g.gain.exponentialRampToValueAtTime(0.0005, t0 + shardDur);
+        osc.connect(g);
+        g.connect(this.masterGain);
+        osc.start(t0);
+        osc.stop(t0 + shardDur + 0.005);
+      }
+    }
+  }
+
   private playRocketIgnition() {
     if (!this.ctx || !this.masterGain || this.muted) return;
     const now = this.ctx.currentTime;
@@ -518,11 +852,12 @@ export class SoundEngine {
     osc.stop(now + 0.36);
   }
 
-  public playHorn() {
+  public playHorn(isMoto = false) {
     this.unlock();
     if (!this.ctx || !this.masterGain || this.muted) return;
     const now = this.ctx.currentTime;
-    for (const freq of [392, 494]) {
+    const freqs = isMoto ? [520, 650] : [392, 494];
+    for (const freq of freqs) {
       const osc = this.ctx.createOscillator();
       const gain = this.ctx.createGain();
       osc.type = 'sawtooth';

@@ -4,7 +4,13 @@ import { ElevationService } from './ElevationService';
 import { SpatialGrid } from './SpatialGrid';
 import { createSharedCityMaterials, type SharedCityMaterials } from './SharedMaterials';
 import { createRoadDirectionSignTexture } from './Textures';
-import { ChunkBuilder, type BuiltChunk, type DynamicContainer, type RoadSegment } from './ChunkBuilder';
+import {
+  ChunkBuilder,
+  type BuiltChunk,
+  type DynamicBusStop,
+  type DynamicContainer,
+  type RoadSegment,
+} from './ChunkBuilder';
 
 /**
  * Dynamic 1km x 1km spatial chunk streamer for the 52.1 km² metropolitan area:
@@ -1197,6 +1203,232 @@ export class ChunkManager {
       checkDomino(this.globalContainers);
       for (const ch of this.loaded.values()) {
         if (ch.dynamicContainers.length > 0) checkDomino(ch.dynamicContainers);
+      }
+    }
+
+    for (const m of dirtyMeshes) {
+      m.instanceMatrix.needsUpdate = true;
+    }
+  }
+
+  /**
+   * Destructible Glass Bus Shelters (marquesinas de cristal de Badalona):
+   * - Any vehicle collision shatters all 5 tempered-glass panels into flying 3D shards + triggers glass-break audio!
+   * - Low-speed taps shatter the glass and dent the standing frame; medium/high-speed crashes rip the steel
+   *   shelter & yellow TUSGSAL totem off the sidewalk with 3D tumbling rigid-body physics!
+   */
+  public updateDynamicBusStops(
+    dt: number,
+    carPos: THREE.Vector3,
+    carHeading: number,
+    carVelX: number,
+    carVelZ: number,
+    onGlassShatter: (
+      intensity: number,
+      stopPos: THREE.Vector3,
+      stopRotY: number,
+      hitPoint: THREE.Vector3
+    ) => void,
+    onFrameImpact: (
+      strength: number,
+      hitPoint: THREE.Vector3,
+      hitNormal: THREE.Vector3
+    ) => void
+  ) {
+    const clampedDt = Math.min(dt, 0.05);
+    const carSpeed = Math.hypot(carVelX, carVelZ);
+    const sinH = Math.sin(carHeading);
+    const cosH = Math.cos(carHeading);
+    const chassisOffsets = [-1.62, 0, 1.62];
+    const carRadius = 0.96;
+
+    const dirtyMeshes = new Set<THREE.InstancedMesh>();
+
+    for (const ch of this.loaded.values()) {
+      const list = ch.dynamicBusStops;
+      if (list.length === 0) continue;
+
+      for (let i = 0; i < list.length; i++) {
+        const st = list[i];
+        if (st.hitCooldown > 0) st.hitCooldown -= clampedDt;
+
+        // 1. Check oriented bounding-box collision with the vehicle chassis
+        if (
+          st.hitCooldown <= 0 &&
+          carSpeed > 0.35 &&
+          Math.abs(carPos.x - st.x) < 5.2 &&
+          Math.abs(carPos.z - st.z) < 5.2 &&
+          Math.abs(carPos.y - st.y) < 2.6
+        ) {
+          const cosR = Math.cos(st.rotY);
+          const sinR = Math.sin(st.rotY);
+          const maxLx = st.collapsed ? 1.75 : 2.15;
+
+          let hit = false;
+          let hitWorldX = st.x;
+          let hitWorldZ = st.z;
+          let pushNx = 0;
+          let pushNz = 1;
+
+          for (let c = 0; c < chassisOffsets.length; c++) {
+            const off = chassisOffsets[c];
+            const px = carPos.x + sinH * off;
+            const pz = carPos.z + cosH * off;
+            const dx = px - st.x;
+            const dz = pz - st.z;
+            const lx = dx * cosR - dz * sinR;
+            const lz = dx * sinR + dz * cosR;
+
+            const clx = THREE.MathUtils.clamp(lx, -1.68, maxLx);
+            const clz = THREE.MathUtils.clamp(lz, -0.70, 0.56);
+            const dlx = lx - clx;
+            const dlz = lz - clz;
+            const dSq = dlx * dlx + dlz * dlz;
+            if (dSq < carRadius * carRadius) {
+              hit = true;
+              hitWorldX = st.x + clx * cosR + clz * sinR;
+              hitWorldZ = st.z - clx * sinR + clz * cosR;
+              const d = Math.sqrt(dSq);
+              if (d > 0.02) {
+                // Normal pointing from car sphere into shelter
+                const nlx = -dlx / d;
+                const nlz = -dlz / d;
+                pushNx = nlx * cosR + nlz * sinR;
+                pushNz = -nlx * sinR + nlz * cosR;
+              } else {
+                const vNorm = Math.max(0.1, carSpeed);
+                pushNx = carVelX / vNorm;
+                pushNz = carVelZ / vNorm;
+              }
+              break;
+            }
+          }
+
+          if (hit) {
+            st.hitCooldown = 0.28;
+            const hitPoint = new THREE.Vector3(hitWorldX, st.y + 1.1, hitWorldZ);
+
+            // Shatter all 5 tempered glass panels immediately on first contact!
+            if (!st.glassBroken) {
+              st.glassBroken = true;
+              this.containerDummy.position.set(st.x, st.y, st.z);
+              this.containerDummy.rotation.set(0, st.rotY, 0);
+              this.containerDummy.scale.set(0, 0, 0);
+              this.containerDummy.updateMatrix();
+              st.glassMesh.setMatrixAt(st.index, this.containerDummy.matrix);
+              dirtyMeshes.add(st.glassMesh);
+
+              const glassIntensity = THREE.MathUtils.clamp(0.55 + carSpeed / 18, 0.55, 1.35);
+              onGlassShatter(
+                glassIntensity,
+                new THREE.Vector3(st.x, st.y, st.z),
+                st.baseRotY,
+                hitPoint
+              );
+            }
+
+            const strength = Math.min(1.45, Math.pow(carSpeed / 25, 1.35));
+
+            if (carSpeed >= 4.2 || st.collapsed) {
+              // Moderate/high speed: rip the steel shelter frame & yellow TUSGSAL totem loose!
+              st.collapsed = true;
+              st.awake = true;
+              st.vx = carVelX * 0.42 + pushNx * (1.1 + carSpeed * 0.18);
+              st.vz = carVelZ * 0.42 + pushNz * (1.1 + carSpeed * 0.18);
+              st.vy = Math.min(4.6, 0.55 + carSpeed * 0.12);
+
+              const spin = Math.min(7.5, 1.4 + carSpeed * 0.20);
+              st.angX = pushNz * spin;
+              st.angZ = -pushNx * spin;
+              st.angY = (Math.random() - 0.5) * Math.min(5.5, 0.8 + carSpeed * 0.15);
+
+              onFrameImpact(
+                Math.max(0.22, strength),
+                hitPoint,
+                new THREE.Vector3(-pushNx, 0.35, -pushNz).normalize()
+              );
+            } else {
+              // Low-speed nudge: glass shatters completely while steel frame tilts slightly in place!
+              st.rotX += pushNz * 0.11;
+              st.rotZ += -pushNx * 0.11;
+              this.containerDummy.position.set(st.x, st.y, st.z);
+              this.containerDummy.rotation.set(st.rotX, st.rotY, st.rotZ);
+              this.containerDummy.scale.set(1, 1, 1);
+              this.containerDummy.updateMatrix();
+              st.frameMesh.setMatrixAt(st.index, this.containerDummy.matrix);
+              st.totemMesh.setMatrixAt(st.index, this.containerDummy.matrix);
+              dirtyMeshes.add(st.frameMesh);
+              dirtyMeshes.add(st.totemMesh);
+
+              onFrameImpact(
+                0.12,
+                hitPoint,
+                new THREE.Vector3(-pushNx, 0.35, -pushNz).normalize()
+              );
+            }
+          }
+        }
+
+        if (!st.awake) continue;
+
+        // 2. Integrate collapsed steel shelter & totem tumbling physics
+        st.vy -= 22.0 * clampedDt;
+        st.x += st.vx * clampedDt;
+        st.y += st.vy * clampedDt;
+        st.z += st.vz * clampedDt;
+        st.rotX += st.angX * clampedDt;
+        st.rotY += st.angY * clampedDt;
+        st.rotZ += st.angZ * clampedDt;
+
+        const wallCol = this.collider.resolveCircle(st.x, st.z, 1.05);
+        if (wallCol.hit) {
+          st.x = wallCol.x;
+          st.z = wallCol.z;
+          const vn = st.vx * wallCol.nx + st.vz * wallCol.nz;
+          if (vn < 0) {
+            st.vx -= 1.28 * vn * wallCol.nx;
+            st.vz -= 1.28 * vn * wallCol.nz;
+            st.vx *= 0.48;
+            st.vz *= 0.48;
+          }
+        }
+
+        const tiltSin = Math.min(1, Math.hypot(Math.sin(st.rotX), Math.sin(st.rotZ)));
+        const floorY = this.elevation.getHeight(st.x, st.z) + 0.64 - tiltSin * 0.42;
+        if (st.y <= floorY) {
+          st.y = floorY;
+          st.vy = st.vy < -1.6 ? -st.vy * 0.16 : 0;
+          const damp = Math.exp(-7.2 * clampedDt);
+          st.vx *= damp;
+          st.vz *= damp;
+          st.angX *= Math.exp(-5.8 * clampedDt);
+          st.angY *= Math.exp(-5.8 * clampedDt);
+          st.angZ *= Math.exp(-5.8 * clampedDt);
+
+          if (Math.abs(st.angX) < 1.3 && Math.abs(st.angZ) < 1.3) {
+            const snapX = Math.round(st.rotX / (Math.PI * 0.5)) * (Math.PI * 0.5);
+            const snapZ = Math.round(st.rotZ / (Math.PI * 0.5)) * (Math.PI * 0.5);
+            st.rotX = THREE.MathUtils.lerp(st.rotX, snapX, Math.min(1, clampedDt * 6.5));
+            st.rotZ = THREE.MathUtils.lerp(st.rotZ, snapZ, Math.min(1, clampedDt * 6.5));
+          }
+        }
+
+        this.containerDummy.position.set(st.x, st.y, st.z);
+        this.containerDummy.rotation.set(st.rotX, st.rotY, st.rotZ);
+        this.containerDummy.scale.set(1, 1, 1);
+        this.containerDummy.updateMatrix();
+        st.frameMesh.setMatrixAt(st.index, this.containerDummy.matrix);
+        st.totemMesh.setMatrixAt(st.index, this.containerDummy.matrix);
+        dirtyMeshes.add(st.frameMesh);
+        dirtyMeshes.add(st.totemMesh);
+
+        const linSpd = Math.hypot(st.vx, st.vy, st.vz);
+        const angSpd = Math.hypot(st.angX, st.angY, st.angZ);
+        if (st.y <= floorY + 0.02 && linSpd < 0.08 && angSpd < 0.08) {
+          st.vx = st.vy = st.vz = 0;
+          st.angX = st.angY = st.angZ = 0;
+          st.awake = false;
+        }
       }
     }
 

@@ -36,6 +36,30 @@ export interface DynamicContainer {
   hitCooldown: number;
 }
 
+export interface DynamicBusStop {
+  frameMesh: THREE.InstancedMesh;
+  glassMesh: THREE.InstancedMesh;
+  totemMesh: THREE.InstancedMesh;
+  index: number;
+  x: number;
+  y: number;
+  z: number;
+  baseRotY: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  rotX: number;
+  rotY: number;
+  rotZ: number;
+  angX: number;
+  angY: number;
+  angZ: number;
+  glassBroken: boolean;
+  collapsed: boolean;
+  awake: boolean;
+  hitCooldown: number;
+}
+
 export interface BuiltChunk {
   key: string;
   cx: number;
@@ -46,6 +70,7 @@ export interface BuiltChunk {
   namedSegments: RoadSegment[];
   drivableSurfaces: THREE.Mesh[]; // 3D bridge decks & underground tunnel floors for multi-layer wheel raycast!
   dynamicContainers: DynamicContainer[];
+  dynamicBusStops: DynamicBusStop[];
 }
 
 const ROAD_WIDTHS: Record<string, number> = {
@@ -126,6 +151,30 @@ function bufToGeo(buf: MeshBuf): THREE.BufferGeometry {
   geo.setAttribute('normal', new THREE.Float32BufferAttribute(buf.norm, 3));
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(buf.uv, 2));
   return geo;
+}
+
+function addBoxToBuf(
+  buf: MeshBuf,
+  cx: number,
+  cy: number,
+  cz: number,
+  sx: number,
+  sy: number,
+  sz: number
+) {
+  const box = new THREE.BoxGeometry(sx, sy, sz);
+  box.translate(cx, cy, cz);
+  const nonIdx = box.toNonIndexed();
+  const p = nonIdx.getAttribute('position');
+  const n = nonIdx.getAttribute('normal');
+  const u = nonIdx.getAttribute('uv');
+  for (let i = 0; i < p.count; i++) {
+    buf.pos.push(p.getX(i), p.getY(i), p.getZ(i));
+    buf.norm.push(n.getX(i), n.getY(i), n.getZ(i));
+    buf.uv.push(u.getX(i), u.getY(i));
+  }
+  box.dispose();
+  nonIdx.dispose();
 }
 
 /**
@@ -352,8 +401,16 @@ export class ChunkBuilder {
     // 7. Trees (Coastal Palms + Urban Shade Trees)
     this.buildTrees(data, elevation, mats, group);
 
-    // 8. Street Furniture (Traffic Lights, Bus Stops, Pharmacy Crosses, Street & Shop Signs)
-    this.buildFurniture(data, drivableRoads, elevation, mats, group, ownTextures);
+    // 8. Street Furniture (Traffic Lights, Glass Bus Shelters, Pharmacy Crosses, Street & Shop Signs)
+    const dynamicBusStops = this.buildFurniture(
+      data,
+      drivableRoads,
+      elevation,
+      collider,
+      mats,
+      group,
+      ownTextures
+    );
 
     return {
       key,
@@ -365,6 +422,7 @@ export class ChunkBuilder {
       namedSegments,
       drivableSurfaces,
       dynamicContainers,
+      dynamicBusStops,
     };
   }
 
@@ -2704,11 +2762,13 @@ export class ChunkBuilder {
     data: WorldChunkData,
     drivableRoads: OSMRoad[],
     elevation: ElevationService,
+    collider: SpatialGrid,
     mats: SharedCityMaterials,
     group: THREE.Group,
     ownTextures: THREE.Texture[]
-  ) {
+  ): DynamicBusStop[] {
     const dummy = new THREE.Object3D();
+    const dynamicBusStops: DynamicBusStop[] = [];
 
     // 1. Traffic lights
     if (data.signals.length > 0) {
@@ -2743,31 +2803,262 @@ export class ChunkBuilder {
       group.add(poles, boxes, reds, ambers, greens);
     }
 
-    // 2. Bus stops (marquesinas TUSGSAL / TMB / AMB)
+    // 2. Glass Bus Shelters (marquesinas de cristal TUSGSAL / AMB):
+    //    - Snapped onto the sidewalk parallel to the road direction
+    //    - Open front, cantilevered roof & passenger bench facing the street to shelter passengers
+    //    - 5 tempered-glass panels (3 back + 2 side windscreens) that shatter on vehicle impact!
     if (data.busStops.length > 0) {
-      const roofGeo = new THREE.BoxGeometry(3.2, 0.12, 1.45);
-      roofGeo.translate(0, 2.55, 0);
-      const backGeo = new THREE.BoxGeometry(3.1, 2.45, 0.08);
-      backGeo.translate(0, 1.25, -0.65);
-      const totemGeo = new THREE.BoxGeometry(0.32, 2.75, 0.14);
-      totemGeo.translate(1.85, 1.38, 0);
-      const roofs = new THREE.InstancedMesh(roofGeo, mats.busFrame, data.busStops.length);
-      const backs = new THREE.InstancedMesh(backGeo, mats.busGlass, data.busStops.length);
-      const totems = new THREE.InstancedMesh(totemGeo, mats.busTotem, data.busStops.length);
+      interface CurbRoadSeg {
+        ax: number;
+        az: number;
+        bx: number;
+        bz: number;
+        tx: number;
+        tz: number;
+        len: number;
+        halfW: number;
+        urban: boolean;
+      }
+      const roadSegs: CurbRoadSeg[] = [];
+      for (const r of drivableRoads) {
+        if (r.tu === 1 || r.p.length < 2) continue;
+        const halfW = (ROAD_WIDTHS[r.t] ?? 6.6) * 0.5;
+        const urban = r.t !== 'motorway' && r.t !== 'motorway_link';
+        for (let i = 0; i < r.p.length - 1; i++) {
+          const [ax, az] = r.p[i];
+          const [bx, bz] = r.p[i + 1];
+          const dx = bx - ax;
+          const dz = bz - az;
+          const len = Math.hypot(dx, dz);
+          if (len < 0.8) continue;
+          roadSegs.push({
+            ax,
+            az,
+            bx,
+            bz,
+            tx: dx / len,
+            tz: dz / len,
+            len,
+            halfW,
+            urban,
+          });
+        }
+      }
+
+      const distToAnyRoadClear = (wx: number, wz: number): boolean => {
+        for (let k = 0; k < roadSegs.length; k++) {
+          const rs = roadSegs[k];
+          const minX = (rs.ax < rs.bx ? rs.ax : rs.bx) - 12;
+          const maxX = (rs.ax > rs.bx ? rs.ax : rs.bx) + 12;
+          if (wx < minX || wx > maxX) continue;
+          const minZ = (rs.az < rs.bz ? rs.az : rs.bz) - 12;
+          const maxZ = (rs.az > rs.bz ? rs.az : rs.bz) + 12;
+          if (wz < minZ || wz > maxZ) continue;
+          const abx = rs.bx - rs.ax;
+          const abz = rs.bz - rs.az;
+          const lenSq = rs.len * rs.len;
+          let t = ((wx - rs.ax) * abx + (wz - rs.az) * abz) / lenSq;
+          t = t < 0 ? 0 : t > 1 ? 1 : t;
+          const d = Math.hypot(wx - (rs.ax + t * abx), wz - (rs.az + t * abz));
+          if (d < rs.halfW + 0.82) return false;
+        }
+        return true;
+      };
+
+      const alignedStops: { x: number; y: number; z: number; rotY: number }[] = [];
+      const candidateShifts = [0, 3.2, -3.2, 6.2, -6.2];
+
       for (let i = 0; i < data.busStops.length; i++) {
         const s = data.busStops[i];
-        dummy.position.set(s.x, elevation.getHeight(s.x, s.z) + 0.36, s.z);
-        dummy.rotation.set(0, (i * 1.57) % Math.PI, 0);
-        dummy.scale.set(1, 1, 1);
-        dummy.updateMatrix();
-        roofs.setMatrixAt(i, dummy.matrix);
-        backs.setMatrixAt(i, dummy.matrix);
-        totems.setMatrixAt(i, dummy.matrix);
+
+        // Find nearest urban drivable street segment within 26m
+        let bestSeg: CurbRoadSeg | null = null;
+        let bestDistSq = 26 * 26;
+        let bestAlong = 0;
+        for (let k = 0; k < roadSegs.length; k++) {
+          const rs = roadSegs[k];
+          if (!rs.urban) continue;
+          const minX = (rs.ax < rs.bx ? rs.ax : rs.bx) - 26;
+          const maxX = (rs.ax > rs.bx ? rs.ax : rs.bx) + 26;
+          if (s.x < minX || s.x > maxX) continue;
+          const minZ = (rs.az < rs.bz ? rs.az : rs.bz) - 26;
+          const maxZ = (rs.az > rs.bz ? rs.az : rs.bz) + 26;
+          if (s.z < minZ || s.z > maxZ) continue;
+
+          const along = THREE.MathUtils.clamp(
+            (s.x - rs.ax) * rs.tx + (s.z - rs.az) * rs.tz,
+            0,
+            rs.len
+          );
+          const cx = rs.ax + rs.tx * along;
+          const cz = rs.az + rs.tz * along;
+          const dSq = (s.x - cx) ** 2 + (s.z - cz) ** 2;
+          if (dSq < bestDistSq) {
+            bestDistSq = dSq;
+            bestSeg = rs;
+            bestAlong = along;
+          }
+        }
+        if (!bestSeg) continue;
+
+        const baseCx = bestSeg.ax + bestSeg.tx * bestAlong;
+        const baseCz = bestSeg.az + bestSeg.tz * bestAlong;
+
+        // Right-hand curb normal perpendicular to road direction (tx, tz) is (-tz, tx)
+        const rNx = -bestSeg.tz;
+        const rNz = bestSeg.tx;
+        const sideDot = (s.x - baseCx) * rNx + (s.z - baseCz) * rNz;
+        const sideSign = Math.abs(sideDot) > 0.45 ? (sideDot >= 0 ? 1 : -1) : 1;
+        const nx = rNx * sideSign;
+        const nz = rNz * sideSign;
+
+        // Local +Z points (-nx, -nz) directly toward the roadway so open front, roof & bench shelter waiting passengers!
+        const rotY = Math.atan2(-nx, -nz);
+        const ux = Math.cos(rotY);
+        const uz = -Math.sin(rotY);
+
+        let placedX = 0;
+        let placedZ = 0;
+        let validPlacement = false;
+
+        for (let sh = 0; sh < candidateShifts.length; sh++) {
+          const margin = bestSeg.len > 4.4 ? 1.8 : 0.2;
+          const along = THREE.MathUtils.clamp(
+            bestAlong + candidateShifts[sh],
+            margin,
+            Math.max(margin, bestSeg.len - margin)
+          );
+          const cx = bestSeg.ax + bestSeg.tx * along;
+          const cz = bestSeg.az + bestSeg.tz * along;
+
+          let px = cx + nx * (bestSeg.halfW + 1.40);
+          let pz = cz + nz * (bestSeg.halfW + 1.40);
+
+          // Keep glass back wall clear of building facades without pushing shelter onto the asphalt
+          const bld = collider.resolveCircle(px, pz, 0.72);
+          if (bld.hit) {
+            px = bld.x;
+            pz = bld.z;
+          }
+          const latDist = (px - cx) * nx + (pz - cz) * nz;
+          if (latDist < bestSeg.halfW + 0.90) continue;
+
+          // Ensure entire 3.6m shelter + yellow totem footprint clears all intersecting roadways
+          if (
+            !distToAnyRoadClear(px, pz) ||
+            !distToAnyRoadClear(px - ux * 1.65, pz - uz * 1.65) ||
+            !distToAnyRoadClear(px + ux * 2.05, pz + uz * 2.05)
+          ) {
+            continue;
+          }
+
+          placedX = px;
+          placedZ = pz;
+          validPlacement = true;
+          break;
+        }
+
+        if (!validPlacement) continue;
+
+        // Deduplicate paired OSM stop_position / platform nodes on the same sidewalk
+        if (
+          alignedStops.some(
+            ( ex ) => (ex.x - placedX) ** 2 + (ex.z - placedZ) ** 2 < 8.0 * 8.0
+          )
+        ) {
+          continue;
+        }
+
+        const py = elevation.getHeight(placedX, placedZ) + 0.64;
+        if (py < 0.7) continue;
+        alignedStops.push({ x: placedX, y: py, z: placedZ, rotY });
       }
-      roofs.instanceMatrix.needsUpdate = true;
-      backs.instanceMatrix.needsUpdate = true;
-      totems.instanceMatrix.needsUpdate = true;
-      group.add(roofs, backs, totems);
+
+      if (alignedStops.length > 0) {
+        // 1. Metallic shelter structure (4 corner columns, 2 rear mullions, cantilevered roof & passenger bench facing road +Z)
+        const frameBuf = makeBuf();
+        addBoxToBuf(frameBuf, -1.60, 1.15, -0.62, 0.085, 2.78, 0.085);
+        addBoxToBuf(frameBuf, 1.60, 1.15, -0.62, 0.085, 2.78, 0.085);
+        addBoxToBuf(frameBuf, -1.60, 1.15, 0.46, 0.08, 2.78, 0.08);
+        addBoxToBuf(frameBuf, 1.60, 1.15, 0.46, 0.08, 2.78, 0.08);
+        addBoxToBuf(frameBuf, -0.53, 1.32, -0.62, 0.05, 2.40, 0.06);
+        addBoxToBuf(frameBuf, 0.53, 1.32, -0.62, 0.05, 2.40, 0.06);
+        addBoxToBuf(frameBuf, 0, 0.16, -0.62, 3.22, 0.045, 0.055);
+        addBoxToBuf(frameBuf, -1.60, 0.16, -0.08, 0.055, 0.045, 1.08);
+        addBoxToBuf(frameBuf, 1.60, 0.16, -0.08, 0.055, 0.045, 1.08);
+        // Cantilevered protective roof projecting forward (+Z) over waiting passengers
+        addBoxToBuf(frameBuf, 0, 2.54, 0.08, 3.46, 0.09, 1.54);
+        addBoxToBuf(frameBuf, 0, 2.61, 0.07, 3.30, 0.05, 1.36);
+        // Interior passenger bench along rear wall facing the street (+Z)
+        addBoxToBuf(frameBuf, 0, 0.48, -0.36, 2.06, 0.06, 0.38);
+        addBoxToBuf(frameBuf, -0.76, 0.22, -0.40, 0.07, 0.50, 0.30);
+        addBoxToBuf(frameBuf, 0.76, 0.22, -0.40, 0.07, 0.50, 0.30);
+        const frameGeo = bufToGeo(frameBuf);
+
+        // 2. Tempered glass enclosure: 3 rear glass panes + 2 side windscreen glass panes + etched safety band
+        const glassBuf = makeBuf();
+        addBoxToBuf(glassBuf, -1.065, 1.33, -0.62, 0.99, 2.28, 0.025);
+        addBoxToBuf(glassBuf, 0, 1.33, -0.62, 0.99, 2.28, 0.025);
+        addBoxToBuf(glassBuf, 1.065, 1.33, -0.62, 0.99, 2.28, 0.025);
+        addBoxToBuf(glassBuf, -1.60, 1.33, -0.08, 0.025, 2.28, 1.00);
+        addBoxToBuf(glassBuf, 1.60, 1.33, -0.08, 0.025, 2.28, 1.00);
+        // Subtle safety visibility strips across the glass panes
+        addBoxToBuf(glassBuf, 0, 1.05, -0.62, 3.12, 0.06, 0.032);
+        addBoxToBuf(glassBuf, -1.60, 1.05, -0.08, 0.032, 0.06, 1.00);
+        addBoxToBuf(glassBuf, 1.60, 1.05, -0.08, 0.032, 0.06, 1.00);
+        const glassGeo = bufToGeo(glassBuf);
+
+        // 3. Yellow Badalona TUSGSAL / AMB bus stop monolith on the upstream curb end (+X)
+        const totemBuf = makeBuf();
+        addBoxToBuf(totemBuf, 2.04, 1.22, 0.34, 0.34, 2.74, 0.13);
+        const totemGeo = bufToGeo(totemBuf);
+
+        const frames = new THREE.InstancedMesh(frameGeo, mats.busFrame, alignedStops.length);
+        const glasses = new THREE.InstancedMesh(glassGeo, mats.busGlass, alignedStops.length);
+        const totems = new THREE.InstancedMesh(totemGeo, mats.busTotem, alignedStops.length);
+        frames.castShadow = true;
+        totems.castShadow = true;
+        glasses.renderOrder = 2;
+
+        for (let i = 0; i < alignedStops.length; i++) {
+          const st = alignedStops[i];
+          dummy.position.set(st.x, st.y, st.z);
+          dummy.rotation.set(0, st.rotY, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          frames.setMatrixAt(i, dummy.matrix);
+          glasses.setMatrixAt(i, dummy.matrix);
+          totems.setMatrixAt(i, dummy.matrix);
+
+          dynamicBusStops.push({
+            frameMesh: frames,
+            glassMesh: glasses,
+            totemMesh: totems,
+            index: i,
+            x: st.x,
+            y: st.y,
+            z: st.z,
+            baseRotY: st.rotY,
+            vx: 0,
+            vy: 0,
+            vz: 0,
+            rotX: 0,
+            rotY: st.rotY,
+            rotZ: 0,
+            angX: 0,
+            angY: 0,
+            angZ: 0,
+            glassBroken: false,
+            collapsed: false,
+            awake: false,
+            hitCooldown: 0,
+          });
+        }
+        frames.instanceMatrix.needsUpdate = true;
+        glasses.instanceMatrix.needsUpdate = true;
+        totems.instanceMatrix.needsUpdate = true;
+        group.add(frames, totems, glasses);
+      }
     }
 
     // 3. Glowing green Catalan Pharmacy Crosses (+)
@@ -3095,5 +3386,7 @@ export class ChunkBuilder {
       sp.scale.set(4.5, 1.25, 1);
       group.add(sp);
     }
+
+    return dynamicBusStops;
   }
 }
