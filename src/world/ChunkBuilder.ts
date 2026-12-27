@@ -8,8 +8,10 @@ import {
   type DynamicBench,
   type DynamicBusStop,
   type DynamicContainer,
+  type DynamicPole,
   type DynamicTree,
   type RoadSegment,
+  type StaticParkedCar,
 } from './builders/ChunkMeshUtils';
 import { buildBuildings } from './builders/BuildingBuilder';
 import { buildChunkTerrain, buildRoads } from './builders/RoadBuilder';
@@ -22,7 +24,16 @@ import {
 } from './builders/NatureAndRailBuilder';
 import { buildFurniture } from './builders/StreetFurnitureBuilder';
 
-export type { RoadSegment, DynamicContainer, DynamicBusStop, DynamicTree, DynamicBench, BuiltChunk };
+export type {
+  RoadSegment,
+  DynamicContainer,
+  DynamicBusStop,
+  DynamicTree,
+  DynamicBench,
+  DynamicPole,
+  StaticParkedCar,
+  BuiltChunk,
+};
 
 /**
  * Orchestrates building a single 1km x 1km metropolitan chunk using shared WebGL materials,
@@ -61,8 +72,15 @@ export class ChunkBuilder {
     buildBuildings(data, key, elevation, collider, mats, group);
 
     // 4. Streets, Sidewalks, Curbs, Crosswalks, Bollards, Drivable 3D Bridges & Underground Tunnels
-    const { drivableRoads, namedSegments, drivableSurfaces, dynamicContainers, dynamicBenches } =
-      buildRoads(data, elevation, mats, group);
+    const {
+      drivableRoads,
+      namedSegments,
+      drivableSurfaces,
+      dynamicContainers,
+      dynamicBenches,
+      dynamicPoles: roadPoles,
+      staticParkedCars,
+    } = buildRoads(data, key, elevation, collider, mats, group);
 
     // 5. Rodalies R1 & Trambesòs Railways
     buildRailways(data, elevation, mats, group);
@@ -73,8 +91,8 @@ export class ChunkBuilder {
     // 7. Trees (Coastal Palms + Urban Shade Trees with solid trunk colliders & shake physics)
     const dynamicTrees = buildTrees(data, key, elevation, collider, mats, group);
 
-    // 8. Street Furniture (Traffic Lights, Glass Bus Shelters, Pharmacy Crosses, Street & Shop Signs)
-    const dynamicBusStops = buildFurniture(
+    // 8. Street Furniture (Traffic Lights, Glass Bus Shelters, Streetlamps, Street & Shop Signs)
+    const { dynamicBusStops, dynamicPoles: furniturePoles } = buildFurniture(
       data,
       drivableRoads,
       elevation,
@@ -97,6 +115,8 @@ export class ChunkBuilder {
       dynamicBusStops,
       dynamicTrees,
       dynamicBenches,
+      dynamicPoles: [...roadPoles, ...furniturePoles],
+      staticParkedCars,
     };
   }
 }

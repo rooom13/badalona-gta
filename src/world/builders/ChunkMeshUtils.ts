@@ -86,6 +86,42 @@ export interface DynamicBench {
   broken: boolean;
 }
 
+export interface DynamicPole {
+  meshes?: THREE.InstancedMesh[];
+  index?: number;
+  group?: THREE.Object3D;
+  x: number;
+  y: number;
+  z: number;
+  baseRotY: number;
+  radius: number;
+  massFactor: number;
+  fallDirX: number;
+  fallDirZ: number;
+  fallAngle: number;
+  fallVel: number;
+  bounces: number;
+  knocked: boolean;
+  awake: boolean;
+}
+
+export interface StaticParkedCar {
+  meshes: THREE.InstancedMesh[];
+  indices: number[];
+  x: number;
+  y: number;
+  z: number;
+  heading: number;
+  pitch: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  yawVel: number;
+  colorHex: string;
+  awake: boolean;
+  hitCooldown: number;
+}
+
 export interface BuiltChunk {
   key: string;
   cx: number;
@@ -99,6 +135,8 @@ export interface BuiltChunk {
   dynamicBusStops: DynamicBusStop[];
   dynamicTrees: DynamicTree[];
   dynamicBenches: DynamicBench[];
+  dynamicPoles: DynamicPole[];
+  staticParkedCars: StaticParkedCar[];
 }
 
 export const ROAD_WIDTHS: Record<string, number> = {

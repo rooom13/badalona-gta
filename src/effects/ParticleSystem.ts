@@ -53,6 +53,18 @@ export class ParticleSystem {
     rvy: number;
     rvz: number;
   }[] = [];
+  private debrisPool: {
+    mesh: THREE.Mesh;
+    mat: THREE.MeshStandardMaterial;
+    life: number;
+    maxLife: number;
+    vx: number;
+    vy: number;
+    vz: number;
+    rvx: number;
+    rvy: number;
+    rvz: number;
+  }[] = [];
   private sparkFlashLight!: THREE.PointLight;
   private sparkFlashLife = 0;
 
@@ -62,6 +74,7 @@ export class ParticleSystem {
     this.setupGlassShardPool();
     this.setupLeafPool();
     this.setupWoodPool();
+    this.setupDebrisPool();
   }
 
   private setupSmokePool() {
@@ -383,6 +396,106 @@ export class ParticleSystem {
     }
   }
 
+  private setupDebrisPool() {
+    const geo = new THREE.BoxGeometry(0.24, 0.06, 0.16);
+    const colors = ['#1e293b', '#94a3b8', '#475569', '#dc2626', '#1d4ed8', '#e2e8f0'];
+    for (let i = 0; i < 64; i++) {
+      const mat = new THREE.MeshStandardMaterial({
+        color: colors[i % colors.length],
+        roughness: 0.35,
+        metalness: i % 3 === 1 ? 0.8 : 0.45,
+        transparent: true,
+        opacity: 1,
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.debrisPool.push({
+        mesh,
+        mat,
+        life: 0,
+        maxLife: 2.0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        rvx: 0,
+        rvy: 0,
+        rvz: 0,
+      });
+    }
+  }
+
+  public spawnCarDebrisAndGlass(
+    hitPos: THREE.Vector3,
+    carVelX: number,
+    carVelZ: number,
+    intensity: number,
+    carColorHex = '#94a3b8'
+  ) {
+    // 1. Burst flying car window glass shards from the parked car cabin
+    const glassCount = Math.min(48, Math.round(22 + intensity * 24));
+    let gSpawned = 0;
+    for (const sh of this.glassShardPool) {
+      if (sh.life > 0) continue;
+      const maxLife = 1.4 + Math.random() * 0.9;
+      sh.life = maxLife;
+      sh.maxLife = maxLife;
+      sh.mesh.visible = true;
+      sh.mesh.position.set(
+        hitPos.x + (Math.random() - 0.5) * 1.1,
+        hitPos.y + 0.55 + Math.random() * 0.55,
+        hitPos.z + (Math.random() - 0.5) * 1.1
+      );
+      sh.mesh.rotation.set(Math.random() * 6, Math.random() * 6, Math.random() * 6);
+      const sc = 0.5 + Math.random() * 1.05;
+      sh.mesh.scale.set(sc, 1, sc * 0.8);
+      const ang = Math.random() * Math.PI * 2;
+      const burst = (1.8 + Math.random() * 4.5) * (0.6 + intensity * 0.5);
+      sh.vx = carVelX * 0.35 + Math.cos(ang) * burst;
+      sh.vy = 1.2 + Math.random() * 3.8;
+      sh.vz = carVelZ * 0.35 + Math.sin(ang) * burst;
+      sh.rvx = (Math.random() - 0.5) * 20;
+      sh.rvy = (Math.random() - 0.5) * 20;
+      sh.rvz = (Math.random() - 0.5) * 20;
+      sh.mat.opacity = 0.86;
+      gSpawned++;
+      if (gSpawned >= glassCount) break;
+    }
+
+    // 2. Burst flying body-color panels (matched to the parked car's paint!) + metallic scrap ("ferralla")
+    const partCount = Math.min(22, Math.round(9 + intensity * 12));
+    let dSpawned = 0;
+    for (const d of this.debrisPool) {
+      if (d.life > 0) continue;
+      const maxLife = 1.6 + Math.random() * 0.8;
+      d.life = maxLife;
+      d.maxLife = maxLife;
+      d.mesh.visible = true;
+      const isPaint = dSpawned % 3 !== 0; // ~2/3 painted car body shards, ~1/3 dark/steel ferralla
+      d.mat.color.set(isPaint ? carColorHex : dSpawned % 2 === 0 ? '#94a3b8' : '#334155');
+      d.mat.metalness = isPaint ? 0.55 : 0.88;
+      d.mat.roughness = isPaint ? 0.28 : 0.38;
+      d.mesh.position.set(
+        hitPos.x + (Math.random() - 0.5) * 1.2,
+        hitPos.y + 0.3 + Math.random() * 0.5,
+        hitPos.z + (Math.random() - 0.5) * 1.2
+      );
+      d.mesh.rotation.set(Math.random() * 6, Math.random() * 6, Math.random() * 6);
+      d.mesh.scale.set(0.6 + Math.random() * 0.9, 0.7 + Math.random() * 0.6, 0.6 + Math.random() * 0.9);
+      const ang = Math.random() * Math.PI * 2;
+      const scatter = 2.0 + Math.random() * 5.0 * intensity;
+      d.vx = carVelX * 0.3 + Math.cos(ang) * scatter;
+      d.vy = 1.8 + Math.random() * 4.5 * Math.min(1.3, intensity);
+      d.vz = carVelZ * 0.3 + Math.sin(ang) * scatter;
+      d.rvx = (Math.random() - 0.5) * 18;
+      d.rvy = (Math.random() - 0.5) * 18;
+      d.rvz = (Math.random() - 0.5) * 18;
+      d.mat.opacity = 1;
+      dSpawned++;
+      if (dSpawned >= partCount) break;
+    }
+  }
+
   public update(dt: number, elevation: ElevationService) {
     for (const p of this.smokePool) {
       if (p.life <= 0) continue;
@@ -538,6 +651,44 @@ export class ParticleSystem {
       }
       if (w.life < 0.45) {
         w.mat.opacity = w.life / 0.45;
+      }
+    }
+
+    // Update flying car debris pieces from parked car collisions
+    for (const d of this.debrisPool) {
+      if (d.life <= 0) continue;
+      d.life -= dt;
+      if (d.life <= 0) {
+        d.mesh.visible = false;
+        continue;
+      }
+      d.vy -= 21.0 * dt;
+      d.mesh.position.x += d.vx * dt;
+      d.mesh.position.y += d.vy * dt;
+      d.mesh.position.z += d.vz * dt;
+      d.mesh.rotation.x += d.rvx * dt;
+      d.mesh.rotation.y += d.rvy * dt;
+      d.mesh.rotation.z += d.rvz * dt;
+
+      const groundY = elevation.getHeight(d.mesh.position.x, d.mesh.position.z) + 0.52;
+      if (d.mesh.position.y <= groundY) {
+        d.mesh.position.y = groundY;
+        if (d.vy < -1.2) {
+          d.vy = -d.vy * 0.32;
+        } else {
+          d.vy = 0;
+          d.mesh.rotation.x = THREE.MathUtils.lerp(d.mesh.rotation.x, 0, Math.min(1, dt * 10));
+          d.mesh.rotation.z = THREE.MathUtils.lerp(d.mesh.rotation.z, 0, Math.min(1, dt * 10));
+        }
+        const damp = Math.exp(-7.5 * dt);
+        d.vx *= damp;
+        d.vz *= damp;
+        d.rvx *= damp;
+        d.rvy *= damp;
+        d.rvz *= damp;
+      }
+      if (d.life < 0.45) {
+        d.mat.opacity = d.life / 0.45;
       }
     }
   }

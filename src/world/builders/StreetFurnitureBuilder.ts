@@ -11,6 +11,7 @@ import {
   makeSignTexture,
   ROAD_WIDTHS,
   type DynamicBusStop,
+  type DynamicPole,
 } from './ChunkMeshUtils';
 
 export function buildFurniture(
@@ -21,34 +22,60 @@ export function buildFurniture(
   mats: SharedCityMaterials,
   group: THREE.Group,
   ownTextures: THREE.Texture[]
-): DynamicBusStop[] {
+): { dynamicBusStops: DynamicBusStop[]; dynamicPoles: DynamicPole[] } {
   const dummy = new THREE.Object3D();
   const dynamicBusStops: DynamicBusStop[] = [];
+  const dynamicPoles: DynamicPole[] = [];
 
-  // 1. Traffic lights
+  // 1. Knockable Traffic Lights (semáforos con física de caída metálica)
   if (data.signals.length > 0) {
     const poleGeo = new THREE.CylinderGeometry(0.08, 0.1, 4.6, 6);
     poleGeo.translate(0, 2.3, 0);
     const boxGeo = new THREE.BoxGeometry(0.34, 0.96, 0.28);
     boxGeo.translate(0, 4.35, 0);
-    const lampGeo = new THREE.SphereGeometry(0.11, 5, 5);
+    const redGeo = new THREE.SphereGeometry(0.11, 5, 5);
+    redGeo.translate(0, 4.62, 0);
+    const amberGeo = new THREE.SphereGeometry(0.11, 5, 5);
+    amberGeo.translate(0, 4.35, 0);
+    const greenGeo = new THREE.SphereGeometry(0.11, 5, 5);
+    greenGeo.translate(0, 4.08, 0);
+
     const poles = new THREE.InstancedMesh(poleGeo, mats.trafficPole, data.signals.length);
     const boxes = new THREE.InstancedMesh(boxGeo, mats.trafficBox, data.signals.length);
-    const reds = new THREE.InstancedMesh(lampGeo, mats.trafficRed, data.signals.length);
-    const ambers = new THREE.InstancedMesh(lampGeo, mats.trafficAmber, data.signals.length);
-    const greens = new THREE.InstancedMesh(lampGeo, mats.trafficGreen, data.signals.length);
+    const reds = new THREE.InstancedMesh(redGeo, mats.trafficRed, data.signals.length);
+    const ambers = new THREE.InstancedMesh(amberGeo, mats.trafficAmber, data.signals.length);
+    const greens = new THREE.InstancedMesh(greenGeo, mats.trafficGreen, data.signals.length);
     for (let i = 0; i < data.signals.length; i++) {
       const [x, z] = data.signals[i];
       const y = elevation.getHeight(x, z) + 0.36;
+      const rotY = (i * 1.1) % 6.28;
       dummy.position.set(x, y, z);
-      dummy.rotation.set(0, (i * 1.1) % 6.28, 0);
+      dummy.rotation.set(0, rotY, 0);
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
       poles.setMatrixAt(i, dummy.matrix);
       boxes.setMatrixAt(i, dummy.matrix);
-      dummy.position.set(x, y + 4.62, z); dummy.updateMatrix(); reds.setMatrixAt(i, dummy.matrix);
-      dummy.position.set(x, y + 4.35, z); dummy.updateMatrix(); ambers.setMatrixAt(i, dummy.matrix);
-      dummy.position.set(x, y + 4.08, z); dummy.updateMatrix(); greens.setMatrixAt(i, dummy.matrix);
+      reds.setMatrixAt(i, dummy.matrix);
+      ambers.setMatrixAt(i, dummy.matrix);
+      greens.setMatrixAt(i, dummy.matrix);
+
+      dynamicPoles.push({
+        meshes: [poles, boxes, reds, ambers, greens],
+        index: i,
+        x,
+        y,
+        z,
+        baseRotY: rotY,
+        radius: 0.22,
+        massFactor: 0.58,
+        fallDirX: 0,
+        fallDirZ: 1,
+        fallAngle: 0,
+        fallVel: 0,
+        bounces: 0,
+        knocked: false,
+        awake: false,
+      });
     }
     poles.instanceMatrix.needsUpdate = true;
     boxes.instanceMatrix.needsUpdate = true;
@@ -366,13 +393,32 @@ export function buildFurniture(
     const arms = new THREE.InstancedMesh(armGeo, mats.lampPole, lampPos.length);
     const bulbs = new THREE.InstancedMesh(bulbGeo, mats.lampBulb, lampPos.length);
     for (let i = 0; i < lampPos.length; i++) {
-      dummy.position.set(lampPos[i][0], lampPos[i][1], lampPos[i][2]);
-      dummy.rotation.set(0, lampPos[i][3], 0);
+      const [lx, ly, lz, lrot] = lampPos[i];
+      dummy.position.set(lx, ly, lz);
+      dummy.rotation.set(0, lrot, 0);
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
       poles.setMatrixAt(i, dummy.matrix);
       arms.setMatrixAt(i, dummy.matrix);
       bulbs.setMatrixAt(i, dummy.matrix);
+
+      dynamicPoles.push({
+        meshes: [poles, arms, bulbs],
+        index: i,
+        x: lx,
+        y: ly,
+        z: lz,
+        baseRotY: lrot,
+        radius: 0.22,
+        massFactor: 0.65,
+        fallDirX: 0,
+        fallDirZ: 1,
+        fallAngle: 0,
+        fallVel: 0,
+        bounces: 0,
+        knocked: false,
+        awake: false,
+      });
     }
     poles.instanceMatrix.needsUpdate = true;
     arms.instanceMatrix.needsUpdate = true;
@@ -642,5 +688,5 @@ export function buildFurniture(
     group.add(sp);
   }
 
-  return dynamicBusStops;
+  return { dynamicBusStops, dynamicPoles };
 }

@@ -694,8 +694,33 @@ export class Vehicle {
       this.velZ *= -0.25;
     }
 
-    const colRadius = this.isMoto ? 0.52 : 1.05;
-    const col = collider.resolveCircle(clampedX, clampedZ, colRadius);
+    // Dual front+rear bumper spheres so the car's nose & tail collide accurately without penetrating walls/parked cars!
+    const colRadius = this.isMoto ? 0.42 : 0.84;
+    const colOffset = this.isMoto ? 0.55 : 0.95;
+    let resX = clampedX;
+    let resZ = clampedZ;
+    let hit = false;
+    let hitNx = 0;
+    let hitNz = 0;
+    let contactX = resX;
+    let contactZ = resZ;
+
+    for (const dirSign of [1, -1]) {
+      const sx = resX + nfx * colOffset * dirSign;
+      const sz = resZ + nfz * colOffset * dirSign;
+      const c = collider.resolveCircle(sx, sz, colRadius);
+      if (c.hit) {
+        resX += c.x - sx;
+        resZ += c.z - sz;
+        hit = true;
+        hitNx = c.nx;
+        hitNz = c.nz;
+        contactX = c.x - c.nx * colRadius;
+        contactZ = c.z - c.nz * colRadius;
+      }
+    }
+
+    const col = { x: resX, z: resZ, hit, nx: hitNx, nz: hitNz };
     this.position.x = col.x;
     this.position.z = col.z;
     this.scraping = false;
@@ -706,9 +731,7 @@ export class Vehicle {
       const impactSpeed = vn < 0 ? -vn : 0;
 
       // Exact contact point on the wall/obstacle for continuous sparks & flash!
-      const contactX = col.x - col.nx * colRadius;
       const contactY = this.position.y + 0.52;
-      const contactZ = col.z - col.nz * colRadius;
       this.crashPoint.set(contactX, contactY, contactZ);
       this.crashNormal.set(col.nx, 0.22, col.nz).normalize();
 

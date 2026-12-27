@@ -1,9 +1,11 @@
 import * as THREE from 'three';
 import type { OSMRoad, WorldChunkData } from '../../types';
 import { ElevationService } from '../ElevationService';
+import { SpatialGrid } from '../SpatialGrid';
 import type { SharedCityMaterials } from '../SharedMaterials';
 import { createChunkICGCOrthophotoTexture } from '../Textures';
 import {
+  addBoxToBuf,
   bufToGeo,
   DRIVABLE_TYPES,
   makeBuf,
@@ -11,8 +13,10 @@ import {
   ROAD_WIDTHS,
   type DynamicBench,
   type DynamicContainer,
+  type DynamicPole,
   type MeshBuf,
   type RoadSegment,
+  type StaticParkedCar,
 } from './ChunkMeshUtils';
 
 export function buildChunkTerrain(
@@ -129,7 +133,9 @@ export function buildChunkTerrain(
 
 export function buildRoads(
   data: WorldChunkData,
+  chunkKey: string,
   elevation: ElevationService,
+  collider: SpatialGrid,
   mats: SharedCityMaterials,
   group: THREE.Group
 ) {
@@ -156,12 +162,17 @@ export function buildRoads(
   const drivableSurfaces: THREE.Mesh[] = [];
   const dynamicContainers: DynamicContainer[] = [];
   const dynamicBenches: DynamicBench[] = [];
+  const dynamicPoles: DynamicPole[] = [];
+  const chunkMinX = data.cx * 1000;
+  const chunkMaxX = chunkMinX + 1000;
+  const chunkMinZ = data.cz * 1000;
+  const chunkMaxZ = chunkMinZ + 1000;
   const pillarPositions: { x: number; y: number; z: number; h: number }[] = [];
   const bollardPositions: [number, number, number][] = [];
   const benchTransforms: [number, number, number, number][] = [];
   const trashBinPositions: [number, number, number][] = [];
   const containerBays: [number, number, number, number][] = [];
-  const parkedCars: [number, number, number, number][] = []; // x, y, z, heading
+  const parkedCars: [number, number, number, number, number][] = []; // x, y, z, heading, pitch
   const gantryPositions: { x: number; y: number; z: number; heading: number; width: number; route: 'C31' | 'B20' | 'B10'; goingNE: boolean }[] = [];
 
   const isMotorwayFamily = (t: string) =>
@@ -1069,14 +1080,40 @@ export function buildRoads(
             containerBays.push([cxPos, cy, czPos, segHeading]);
           }
         }
-        // Parallel-parked cars tucked along curb edge (only where clear of adjacent lanes!)
-        if (allowRightSW && width >= 6.4 && segLen >= 26 && parkedCars.length < 38) {
-          const pDist = halfW - 1.15;
-          const pxPos = ax + dx * 0.65 - nxUnit * pDist;
-          const pzPos = az + dz * 0.65 - nzUnit * pDist;
-          if (!overlapsOtherRoad(pxPos, pzPos, rIdx, 1.2)) {
-            const py = elevation.getHeight(pxPos, pzPos) + baseLift;
-            parkedCars.push([pxPos, py, pzPos, segHeading]);
+        // Parallel-parked cars placed strictly inside Zona Blava parking bays (+nxUnit side, u=0.785..1.0)
+        // Owned strictly by the chunk containing (pxPos, pzPos) so border roads NEVER duplicate/overlap!
+        const canParkHere =
+          targetBuf === asphaltOneWayBuf &&
+          !effBridge &&
+          !isTunnel &&
+          width >= 4.4 &&
+          segLen >= 16 &&
+          parkedCars.length < 85 &&
+          Math.random() < 0.55;
+        if (canParkHere) {
+          const pDist = halfW * 0.72;
+          const along = 0.25 + Math.random() * 0.50;
+          const pxPos = ax + dx * along + nxUnit * pDist;
+          const pzPos = az + dz * along + nzUnit * pDist;
+          const inThisChunk =
+            pxPos >= chunkMinX &&
+            pxPos < chunkMaxX &&
+            pzPos >= chunkMinZ &&
+            pzPos < chunkMaxZ;
+          const tooCloseOther = parkedCars.some(
+            ([ox, , oz]) => (ox - pxPos) ** 2 + (oz - pzPos) ** 2 < 6.4 * 6.4
+          );
+          if (inThisChunk && !tooCloseOther && !overlapsOtherRoad(pxPos, pzPos, rIdx, 1.15)) {
+            const roadDeckY =
+              smoothVertY[i] + (smoothVertY[i + 1] - smoothVertY[i]) * along + surfaceLift;
+            const py = Math.max(roadDeckY, elevation.getHeight(pxPos, pzPos) + baseLift);
+            // Sample road slope along car forward direction (-dx, -dz) so all 4 tires sit flush on hills!
+            const fwdX = dx / segLen;
+            const fwdZ = dz / segLen;
+            const yAhead = elevation.getHeight(pxPos + fwdX * 1.7, pzPos + fwdZ * 1.7);
+            const yBehind = elevation.getHeight(pxPos - fwdX * 1.7, pzPos - fwdZ * 1.7);
+            const pitch = THREE.MathUtils.clamp(Math.atan2(yAhead - yBehind, 3.4), -0.35, 0.35);
+            parkedCars.push([pxPos, py, pzPos, segHeading, pitch]);
           }
         }
       }
@@ -1513,6 +1550,23 @@ export function buildRoads(
       dummy.updateMatrix();
       bins.setMatrixAt(i, dummy.matrix);
       posts.setMatrixAt(i, dummy.matrix);
+      dynamicPoles.push({
+        meshes: [bins, posts],
+        index: i,
+        x,
+        y,
+        z,
+        baseRotY: 0,
+        radius: 0.22,
+        massFactor: 0.25,
+        fallDirX: 0,
+        fallDirZ: 1,
+        fallAngle: 0,
+        fallVel: 0,
+        bounces: 0,
+        knocked: false,
+        awake: false,
+      });
     }
     bins.instanceMatrix.needsUpdate = true;
     posts.instanceMatrix.needsUpdate = true;
@@ -1578,6 +1632,23 @@ export function buildRoads(
       dummy.updateMatrix();
       bollards.setMatrixAt(i, dummy.matrix);
       bands.setMatrixAt(i, dummy.matrix);
+      dynamicPoles.push({
+        meshes: [bollards, bands],
+        index: i,
+        x,
+        y,
+        z,
+        baseRotY: 0,
+        radius: 0.16,
+        massFactor: 0.30,
+        fallDirX: 0,
+        fallDirZ: 1,
+        fallAngle: 0,
+        fallVel: 0,
+        bounces: 0,
+        knocked: false,
+        awake: false,
+      });
     }
     bollards.instanceMatrix.needsUpdate = true;
     bands.instanceMatrix.needsUpdate = true;
@@ -1602,27 +1673,203 @@ export function buildRoads(
     group.add(pillars);
   }
 
-  // Parallel-parked cars along curbs (compact European proportions!)
+  // High-detail parallel-parked European cars in Zona Blava (matching player car detail, 100% instanced!)
+  const staticParkedCars: StaticParkedCar[] = [];
+  const parkedHexColors = ['#e2e8f0', '#475569', '#1e293b', '#94a3b8', '#991b1b', '#1d4ed8'];
   if (parkedCars.length > 0) {
-    const bodyGeo = new THREE.BoxGeometry(1.52, 0.44, 3.55);
-    bodyGeo.translate(0, 0.44, 0);
-    const cabGeo = new THREE.BoxGeometry(1.28, 0.4, 1.75);
-    cabGeo.translate(0, 0.84, 0.1);
+    const appendGeo = (buf: MeshBuf, geo: THREE.BufferGeometry) => {
+      const nonIdx = geo.index ? geo.toNonIndexed() : geo;
+      const p = nonIdx.getAttribute('position');
+      const n = nonIdx.getAttribute('normal');
+      const u = nonIdx.getAttribute('uv');
+      for (let k = 0; k < p.count; k++) {
+        buf.pos.push(p.getX(k), p.getY(k), p.getZ(k));
+        buf.norm.push(n.getX(k), n.getY(k), n.getZ(k));
+        buf.uv.push(u ? u.getX(k) : 0, u ? u.getY(k) : 0);
+      }
+      if (nonIdx !== geo) nonIdx.dispose();
+      geo.dispose();
+    };
+
+    // 1. Sculpted Lower Body (beltline only, y=0.20..0.68) + Painted Roof Skin + A/C Pillars + Wing Mirrors
+    const bodyBuf = makeBuf();
+    const lowerShape = new THREE.Shape();
+    lowerShape.moveTo(1.84, 0.21); // front nose lip
+    lowerShape.lineTo(1.78, 0.48); // front fascia
+    lowerShape.quadraticCurveTo(1.30, 0.63, 0.68, 0.67); // sculpted hood
+    lowerShape.lineTo(-0.72, 0.69); // beltline
+    lowerShape.quadraticCurveTo(-1.35, 0.71, -1.80, 0.66); // rear haunch
+    lowerShape.lineTo(-1.84, 0.25); // rear tail
+    lowerShape.closePath();
+    const lowerGeo = new THREE.ExtrudeGeometry(lowerShape, {
+      depth: 1.42,
+      bevelEnabled: true,
+      bevelThickness: 0.045,
+      bevelSize: 0.032,
+      bevelSegments: 2,
+    });
+    lowerGeo.translate(0, 0, -0.71);
+    lowerGeo.rotateY(Math.PI / 2);
+    lowerGeo.computeVertexNormals();
+    appendGeo(bodyBuf, lowerGeo);
+
+    // Painted roof skin on top of the glass canopy
+    const roofShape = new THREE.Shape();
+    roofShape.moveTo(0.18, 1.04);
+    roofShape.quadraticCurveTo(-0.22, 1.10, -0.66, 1.05);
+    roofShape.lineTo(-0.68, 1.01);
+    roofShape.lineTo(0.16, 1.00);
+    roofShape.closePath();
+    const roofGeo = new THREE.ExtrudeGeometry(roofShape, {
+      depth: 1.14,
+      bevelEnabled: true,
+      bevelThickness: 0.025,
+      bevelSize: 0.014,
+      bevelSegments: 2,
+    });
+    roofGeo.translate(0, 0, -0.57);
+    roofGeo.rotateY(Math.PI / 2);
+    roofGeo.computeVertexNormals();
+    appendGeo(bodyBuf, roofGeo);
+
+    // Painted A-pillars, C-pillars & wing mirrors
+    for (const sx of [-0.59, 0.59]) {
+      const aPillar = new THREE.BoxGeometry(0.042, 0.58, 0.052);
+      aPillar.rotateX(0.92);
+      aPillar.translate(sx, 0.85, -0.43);
+      appendGeo(bodyBuf, aPillar);
+
+      const cPillar = new THREE.BoxGeometry(0.058, 0.58, 0.078);
+      cPillar.rotateX(-0.96);
+      cPillar.translate(sx, 0.86, 0.92);
+      appendGeo(bodyBuf, cPillar);
+
+      const mirror = new THREE.BoxGeometry(0.13, 0.06, 0.09);
+      mirror.translate(Math.sign(sx) * 0.78, 0.74, -0.42);
+      appendGeo(bodyBuf, mirror);
+    }
+    const bodyGeo = bufToGeo(bodyBuf);
+
+    // 2. Exposed Tinted Glass Canopy (windshield, side windows & rear glass!)
+    const glassShape = new THREE.Shape();
+    glassShape.moveTo(0.66, 0.64);
+    glassShape.lineTo(0.16, 1.04);
+    glassShape.lineTo(-0.64, 1.04);
+    glassShape.lineTo(-1.26, 0.66);
+    glassShape.closePath();
+    const cabGeo = new THREE.ExtrudeGeometry(glassShape, {
+      depth: 1.16,
+      bevelEnabled: true,
+      bevelThickness: 0.03,
+      bevelSize: 0.02,
+      bevelSegments: 2,
+    });
+    cabGeo.translate(0, 0, -0.58);
+    cabGeo.rotateY(Math.PI / 2);
+    cabGeo.computeVertexNormals();
+
+    // 3. Dark Trim: 4 Tires + Front Grille/Splitter + Side Skirts + Rear Diffuser + Light Housings + B-pillars
+    const trimBuf = makeBuf();
+    for (const [wx, wz] of [
+      [-0.69, -1.16],
+      [0.69, -1.16],
+      [-0.69, 1.14],
+      [0.69, 1.14],
+    ] as [number, number][]) {
+      const tire = new THREE.CylinderGeometry(0.27, 0.27, 0.20, 14);
+      tire.rotateZ(Math.PI / 2);
+      tire.translate(wx, 0.27, wz);
+      appendGeo(trimBuf, tire);
+    }
+    for (const sx of [-0.59, 0.59]) {
+      addBoxToBuf(trimBuf, sx, 0.85, 0.22, 0.036, 0.36, 0.05); // B-pillar
+    }
+    addBoxToBuf(trimBuf, 0, 0.21, -1.84, 1.44, 0.05, 0.24); // front splitter
+    addBoxToBuf(trimBuf, 0, 0.34, -1.86, 0.86, 0.14, 0.05); // front grille
+    addBoxToBuf(trimBuf, 0, 0.22, 0.0, 1.50, 0.06, 2.04); // side skirts
+    addBoxToBuf(trimBuf, 0, 0.26, 1.85, 1.32, 0.12, 0.12); // rear diffuser
+    addBoxToBuf(trimBuf, -0.50, 0.48, -1.85, 0.32, 0.09, 0.06); // left HL housing
+    addBoxToBuf(trimBuf, 0.50, 0.48, -1.85, 0.32, 0.09, 0.06); // right HL housing
+    addBoxToBuf(trimBuf, -0.50, 0.56, 1.85, 0.34, 0.11, 0.06); // left TL housing
+    addBoxToBuf(trimBuf, 0.50, 0.56, 1.85, 0.34, 0.11, 0.06); // right TL housing
+    const wheelsGeo = bufToGeo(trimBuf);
+
+    // 4. Chrome/Silver Details: 5-Spoke Alloy Rims + Hubs + Twin Exhaust Tips + Front Headlight Lenses
+    const chromeBuf = makeBuf();
+    for (const [wx, wz] of [
+      [-0.69, -1.16],
+      [0.69, -1.16],
+      [-0.69, 1.14],
+      [0.69, 1.14],
+    ] as [number, number][]) {
+      const signX = Math.sign(wx);
+      const rim = new THREE.TorusGeometry(0.18, 0.016, 6, 14);
+      rim.rotateY(Math.PI / 2);
+      rim.translate(wx + signX * 0.095, 0.27, wz);
+      appendGeo(chromeBuf, rim);
+
+      const hub = new THREE.CylinderGeometry(0.055, 0.055, 0.21, 8);
+      hub.rotateZ(Math.PI / 2);
+      hub.translate(wx, 0.27, wz);
+      appendGeo(chromeBuf, hub);
+
+      for (let s = 0; s < 5; s++) {
+        const sp = new THREE.BoxGeometry(0.02, 0.34, 0.03);
+        sp.rotateX((s * Math.PI) / 5);
+        sp.translate(wx + signX * 0.092, 0.27, wz);
+        appendGeo(chromeBuf, sp);
+      }
+    }
+    for (const ex of [-0.36, -0.24, 0.24, 0.36]) {
+      const tip = new THREE.CylinderGeometry(0.038, 0.04, 0.12, 8);
+      tip.rotateX(Math.PI / 2);
+      tip.translate(ex, 0.26, 1.88);
+      appendGeo(chromeBuf, tip);
+    }
+    // Front headlight lenses + rear lower white reverse lenses
+    addBoxToBuf(chromeBuf, -0.50, 0.485, -1.87, 0.27, 0.05, 0.04);
+    addBoxToBuf(chromeBuf, 0.50, 0.485, -1.87, 0.27, 0.05, 0.04);
+    addBoxToBuf(chromeBuf, -0.49, 0.53, 1.87, 0.22, 0.032, 0.04);
+    addBoxToBuf(chromeBuf, 0.49, 0.53, 1.87, 0.22, 0.032, 0.04);
+    const hlGeo = bufToGeo(chromeBuf);
+
+    // 5. Rear Red Taillights
+    const tlBuf = makeBuf();
+    addBoxToBuf(tlBuf, -0.50, 0.58, 1.87, 0.29, 0.045, 0.045);
+    addBoxToBuf(tlBuf, 0.50, 0.58, 1.87, 0.29, 0.045, 0.045);
+    const tlGeo = bufToGeo(tlBuf);
+
     const cabInst = new THREE.InstancedMesh(cabGeo, mats.parkedCarGlass, parkedCars.length);
+    const wheelsInst = new THREE.InstancedMesh(wheelsGeo, mats.bollard, parkedCars.length);
+    const hlInst = new THREE.InstancedMesh(hlGeo, mats.rail, parkedCars.length);
+    const tlInst = new THREE.InstancedMesh(tlGeo, mats.trafficRed, parkedCars.length);
     const dummy = new THREE.Object3D();
-    const buckets: [number, number, number, number][][] = mats.parkedCarColors.map(() => []);
+    const buckets: [number, number, number, number, number][][] = mats.parkedCarColors.map(() => []);
+    const carColorIndices: number[] = [];
+    const carBucketItemIndices: number[] = [];
+    dummy.rotation.order = 'YXZ';
     for (let i = 0; i < parkedCars.length; i++) {
-      const [x, y, z, h] = parkedCars[i];
+      const [x, y, z, h, pitch] = parkedCars[i];
       dummy.position.set(x, y, z);
-      dummy.rotation.set(0, h, 0);
+      dummy.rotation.set(pitch, h, 0);
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
       cabInst.setMatrixAt(i, dummy.matrix);
-      buckets[i % buckets.length].push(parkedCars[i]);
+      wheelsInst.setMatrixAt(i, dummy.matrix);
+      hlInst.setMatrixAt(i, dummy.matrix);
+      tlInst.setMatrixAt(i, dummy.matrix);
+      const colorIdx = Math.floor(Math.random() * buckets.length);
+      carColorIndices.push(colorIdx);
+      carBucketItemIndices.push(buckets[colorIdx].length);
+      buckets[colorIdx].push(parkedCars[i]);
     }
     cabInst.instanceMatrix.needsUpdate = true;
-    group.add(cabInst);
+    wheelsInst.instanceMatrix.needsUpdate = true;
+    hlInst.instanceMatrix.needsUpdate = true;
+    tlInst.instanceMatrix.needsUpdate = true;
+    group.add(cabInst, wheelsInst, hlInst, tlInst);
 
+    const bodyInsts: (THREE.InstancedMesh | null)[] = mats.parkedCarColors.map(() => null);
     for (let b = 0; b < buckets.length; b++) {
       const list = buckets[b];
       if (list.length === 0) continue;
@@ -1630,14 +1877,38 @@ export function buildRoads(
       inst.castShadow = true;
       inst.receiveShadow = true;
       for (let i = 0; i < list.length; i++) {
-        const [x, y, z, h] = list[i];
+        const [x, y, z, h, pitch] = list[i];
         dummy.position.set(x, y, z);
-        dummy.rotation.set(0, h, 0);
+        dummy.rotation.set(pitch, h, 0);
         dummy.updateMatrix();
         inst.setMatrixAt(i, dummy.matrix);
       }
       inst.instanceMatrix.needsUpdate = true;
       group.add(inst);
+      bodyInsts[b] = inst;
+    }
+
+    for (let i = 0; i < parkedCars.length; i++) {
+      const [x, y, z, h, pitch] = parkedCars[i];
+      const bIdx = carColorIndices[i];
+      const bItemIdx = carBucketItemIndices[i];
+      const bodyInst = bodyInsts[bIdx]!;
+      staticParkedCars.push({
+        meshes: [cabInst, wheelsInst, hlInst, tlInst, bodyInst],
+        indices: [i, i, i, i, bItemIdx],
+        x,
+        y,
+        z,
+        heading: h,
+        pitch,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        yawVel: 0,
+        colorHex: parkedHexColors[bIdx] || '#94a3b8',
+        awake: false,
+        hitCooldown: 0,
+      });
     }
   }
 
@@ -1681,5 +1952,13 @@ export function buildRoads(
     group.add(gantry);
   }
 
-  return { drivableRoads, namedSegments, drivableSurfaces, dynamicContainers, dynamicBenches };
+  return {
+    drivableRoads,
+    namedSegments,
+    drivableSurfaces,
+    dynamicContainers,
+    dynamicBenches,
+    dynamicPoles,
+    staticParkedCars,
+  };
 }

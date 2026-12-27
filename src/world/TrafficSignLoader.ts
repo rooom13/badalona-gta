@@ -53,6 +53,23 @@ export async function loadTrafficSigns(this: ChunkManager) {
         poles.setMatrixAt(i, dummy.matrix);
         plates.setMatrixAt(i, dummy.matrix);
         backs.setMatrixAt(i, dummy.matrix);
+        this.globalPoles.push({
+          meshes: [poles, plates, backs],
+          index: i,
+          x: p.x,
+          y,
+          z: p.z,
+          baseRotY: p.rotY,
+          radius: 0.18,
+          massFactor: 0.24,
+          fallDirX: 0,
+          fallDirZ: 1,
+          fallAngle: 0,
+          fallVel: 0,
+          bounces: 0,
+          knocked: false,
+          awake: false,
+        });
       }
       poles.instanceMatrix.needsUpdate = true;
       plates.instanceMatrix.needsUpdate = true;
@@ -150,6 +167,22 @@ export async function loadTrafficSigns(this: ChunkManager) {
         holder.add(pole, board);
       }
       dirGroup.add(holder);
+      this.globalPoles.push({
+        group: holder,
+        x,
+        y,
+        z,
+        baseRotY: rotY,
+        radius: isMotorway ? 0.34 : 0.20,
+        massFactor: isMotorway ? 0.55 : 0.30,
+        fallDirX: 0,
+        fallDirZ: 1,
+        fallAngle: 0,
+        fallVel: 0,
+        bounces: 0,
+        knocked: false,
+        awake: false,
+      });
     };
 
     // Render ALL real OSM destination & motorway exit boards (no truncation!)

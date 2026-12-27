@@ -10,7 +10,9 @@ import {
   updateDynamicBenches as updateBenchesImpl,
   updateDynamicBusStops as updateBusStopsImpl,
   updateDynamicContainers as updateContainersImpl,
+  updateDynamicPoles as updatePolesImpl,
   updateDynamicTrees as updateTreesImpl,
+  updateParkedCarHits as updateParkedCarHitsImpl,
 } from './DestructiblePropsSystem';
 import {
   ChunkBuilder,
@@ -18,6 +20,7 @@ import {
   type DynamicBench,
   type DynamicBusStop,
   type DynamicContainer,
+  type DynamicPole,
   type RoadSegment,
 } from './ChunkBuilder';
 
@@ -55,6 +58,7 @@ export class ChunkManager {
   speedBumps: { x: number; z: number }[] = [];
   globalContainers: DynamicContainer[] = [];
   globalBenches: DynamicBench[] = [];
+  globalPoles: DynamicPole[] = [];
   containerDummy = new THREE.Object3D();
   listsDirty = true;
   proceduralRoot = new THREE.Group();
@@ -259,11 +263,29 @@ export class ChunkManager {
         const bins = new THREE.InstancedMesh(binGeo, this.mats.trashBin, data.bins.length);
         for (let i = 0; i < data.bins.length; i++) {
           const [x, z] = data.bins[i];
-          dummy.position.set(x, this.elevation.getHeight(x, z) + 0.46, z);
+          const by = this.elevation.getHeight(x, z) + 0.46;
+          dummy.position.set(x, by, z);
           dummy.rotation.set(0, 0, 0);
           dummy.scale.set(1, 1, 1);
           dummy.updateMatrix();
           bins.setMatrixAt(i, dummy.matrix);
+          this.globalPoles.push({
+            meshes: [bins],
+            index: i,
+            x,
+            y: by,
+            z,
+            baseRotY: 0,
+            radius: 0.20,
+            massFactor: 0.22,
+            fallDirX: 0,
+            fallDirZ: 1,
+            fallAngle: 0,
+            fallVel: 0,
+            bounces: 0,
+            knocked: false,
+            awake: false,
+          });
         }
         bins.instanceMatrix.needsUpdate = true;
         this.root.add(bins);
@@ -600,5 +622,15 @@ export class ChunkManager {
   /** Destructible wooden benches (see DestructiblePropsSystem.ts). */
   public updateDynamicBenches(...args: Parameters<typeof updateBenchesImpl>) {
     return updateBenchesImpl.call(this, ...args);
+  }
+
+  /** Knockable traffic signs, traffic lights, streetlamps, bollards & trash bins (see DestructiblePropsSystem.ts). */
+  public updateDynamicPoles(...args: Parameters<typeof updatePolesImpl>) {
+    return updatePolesImpl.call(this, ...args);
+  }
+
+  /** Lightweight glass & car debris VFX/SFX on impact with static parked cars (see DestructiblePropsSystem.ts). */
+  public updateParkedCarHits(...args: Parameters<typeof updateParkedCarHitsImpl>) {
+    return updateParkedCarHitsImpl.call(this, ...args);
   }
 }

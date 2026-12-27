@@ -1142,6 +1142,65 @@ class BadalonaGame {
         }
       );
 
+      // Knockable metal traffic signs, traffic lights, streetlamps, bollards & trash bins!
+      this.chunks.updateDynamicPoles(
+        dt,
+        this.activeVehicle.position,
+        this.activeVehicle.heading,
+        this.activeVehicle.velX,
+        this.activeVehicle.velZ,
+        this.activeVehicle.isMoto,
+        (strength, hitPos, hitNormal, massFactor) => {
+          if (!this.activeVehicle) return;
+          this.activeVehicle.applyObstacleImpact(strength * massFactor, hitPos);
+          this.sound.playMetalPoleHit(strength);
+          this.particles.spawnCollisionSparks(
+            hitPos,
+            hitNormal,
+            Math.min(0.95, strength),
+            Math.round(5 + strength * 10)
+          );
+          this.cameraShake = Math.max(
+            this.cameraShake,
+            Math.min(0.8, 0.12 + strength * massFactor * 0.6)
+          );
+        }
+      );
+
+      // Dynamic heavy (~1,250 kg) parked cars: real collision physics, slowdown, car-color debris, ferralla, sparks & glass!
+      this.chunks.updateParkedCarHits(
+        dt,
+        this.activeVehicle.position,
+        this.activeVehicle.heading,
+        this.activeVehicle.velX,
+        this.activeVehicle.velZ,
+        this.activeVehicle.isMoto,
+        (strength, hitPos, hitNormal, colorHex, pushOutX, pushOutZ) => {
+          if (!this.activeVehicle) return;
+          this.activeVehicle.position.x += pushOutX;
+          this.activeVehicle.position.z += pushOutZ;
+          this.activeVehicle.applyObstacleImpact(Math.min(1.45, strength * 1.15), hitPos);
+          this.sound.playCrash(Math.min(1.0, strength));
+          if (strength > 0.32) {
+            this.sound.playGlassShatter(Math.min(1.05, 0.35 + strength * 0.55));
+          }
+          this.particles.spawnCollisionSparks(
+            hitPos,
+            hitNormal,
+            Math.min(1.1, strength),
+            Math.round(8 + strength * 16)
+          );
+          this.particles.spawnCarDebrisAndGlass(
+            hitPos,
+            this.activeVehicle.velX,
+            this.activeVehicle.velZ,
+            strength,
+            colorHex
+          );
+          this.cameraShake = Math.max(this.cameraShake, Math.min(1.25, 0.16 + strength * 0.72));
+        }
+      );
+
       if (this.activeVehicle.drifting) {
         this.smokeTimer += dt;
         if (this.smokeTimer > 0.03) {

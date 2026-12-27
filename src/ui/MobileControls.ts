@@ -62,6 +62,7 @@ export class MobileControls {
   private wheelCenterX = 0;
   private wheelCenterY = 0;
   private lastGasTapTime = 0;
+  private sportMode = false;
   private tiltEnabled = false;
   private tiltListenerBound = false;
   private tiltNeutralDeg: number | null = null;
@@ -181,21 +182,31 @@ export class MobileControls {
   }
 
   private bindPedals() {
-    // Analog slide-up accelerator: touch & drag upward to gradually increase throttle 15% -> 100% (+ Turbo past top!)
+    // Analog slide-up accelerator:
+    // - Bottom 1/3 of pedal = gentle constant low-speed cruise (14% throttle)
+    // - Upper 2/3 (1/3 -> top) = gradual acceleration from 14% -> 100%
+    // - Nitro (blue bar) ONLY activates when Sport mode is ON!
     let gasPointerId: number | null = null;
     const updateGasFromY = (clientY: number) => {
       const rect = this.btnGas.getBoundingClientRect();
-      // Bottom of pedal = 0.18 gentle throttle, top of pedal = 1.0 full throttle
       const rawFrac = (rect.bottom - clientY) / Math.max(1, rect.height);
-      const clamped = Math.max(0.15, Math.min(1.0, rawFrac));
-      this.state.throttle = clamped;
-      // Sliding slightly above the top edge triggers Turbo Nitro in Sport mode too!
-      if (rawFrac > 1.08) {
+      const lowCruise = 0.14;
+      const throttle =
+        rawFrac <= 1 / 3
+          ? lowCruise
+          : Math.min(1.0, lowCruise + ((rawFrac - 1 / 3) / (2 / 3)) * (1.0 - lowCruise));
+
+      this.state.throttle = throttle;
+      if (!this.sportMode) {
+        this.state.turbo = false;
+      } else if (rawFrac > 1.08) {
         this.state.turbo = true;
       }
-      this.gasFillEl.style.height = `${Math.round(clamped * 100)}%`;
-      this.gasPctEl.textContent = this.state.turbo ? 'NITRO' : `${Math.round(clamped * 100)}%`;
-      this.btnGas.classList.toggle('turbo-on', this.state.turbo);
+      const fillPct = Math.round(Math.max(0.14, Math.min(1.0, rawFrac)) * 100);
+      this.gasFillEl.style.height = `${fillPct}%`;
+      const nitroActive = this.sportMode && this.state.turbo;
+      this.gasPctEl.textContent = nitroActive ? 'NITRO' : `${Math.round(throttle * 100)}%`;
+      this.btnGas.classList.toggle('turbo-on', nitroActive);
     };
 
     const releaseGas = () => {
@@ -215,8 +226,10 @@ export class MobileControls {
       this.btnGas.setPointerCapture(e.pointerId);
       this.btnGas.classList.add('pressed');
       const now = performance.now();
-      if (now - this.lastGasTapTime < 360) {
+      if (this.sportMode && now - this.lastGasTapTime < 360) {
         this.state.turbo = true;
+      } else if (!this.sportMode) {
+        this.state.turbo = false;
       }
       this.lastGasTapTime = now;
       updateGasFromY(e.clientY);
@@ -411,6 +424,12 @@ export class MobileControls {
 
   public syncMode(inVehicle: boolean, inDrone: boolean, sportMode: boolean, flipped: boolean) {
     if (!this.state.active) return;
+    this.sportMode = sportMode;
+    if (!sportMode && this.state.turbo) {
+      this.state.turbo = false;
+      this.btnGas.classList.remove('turbo-on');
+      this.gasPctEl.textContent = `${Math.round(this.state.throttle * 100)}%`;
+    }
 
     this.btnGearDown.classList.toggle('hidden', !inVehicle || inDrone);
     this.btnGearUp.classList.toggle('hidden', !inVehicle || inDrone);

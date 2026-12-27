@@ -932,6 +932,74 @@ export class SoundEngine {
   }
 
   /**
+   * Crisp hollow metallic pole/sign clang + resonant steel ring when knocking over traffic signs,
+   * traffic lights, streetlamps, bollards, or metal trash bins.
+   */
+  public playMetalPoleHit(intensity = 0.8) {
+    this.unlock();
+    if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
+    const clamped = Math.min(1.3, Math.max(0.3, intensity));
+    const now = this.ctx.currentTime;
+    const sr = this.ctx.sampleRate;
+
+    // 1. Sharp metallic impact transient
+    const len = Math.floor(sr * 0.14);
+    const buf = this.ctx.createBuffer(1, len, sr);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      d[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.24));
+    }
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 1850;
+    bp.Q.value = 2.0;
+    const ng = this.ctx.createGain();
+    ng.gain.setValueAtTime(0.55 * clamped, now);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+    src.connect(bp);
+    bp.connect(ng);
+    ng.connect(this.masterGain);
+    src.start(now);
+
+    // 2. Hollow galvanized steel tube resonant ring partials ("CLANG-tinggg!")
+    const modes: [number, number, number][] = [
+      [580 + Math.random() * 80, 0.34, 0.28],
+      [1340 + Math.random() * 140, 0.24, 0.36],
+      [2460 + Math.random() * 220, 0.16, 0.32],
+      [3680 + Math.random() * 280, 0.09, 0.24],
+    ];
+    for (const [freq, amp, dur] of modes) {
+      const osc = this.ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, now);
+      osc.frequency.exponentialRampToValueAtTime(freq * 0.96, now + dur);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(amp * clamped, now);
+      g.gain.exponentialRampToValueAtTime(0.0008, now + dur);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + dur + 0.01);
+    }
+
+    // 3. Secondary hollow metallic clatter when the sign hits the asphalt ~0.26s later
+    const t2 = now + 0.26;
+    const clatter = this.ctx.createOscillator();
+    clatter.type = 'triangle';
+    clatter.frequency.setValueAtTime(920, t2);
+    clatter.frequency.exponentialRampToValueAtTime(640, t2 + 0.14);
+    const cg = this.ctx.createGain();
+    cg.gain.setValueAtTime(0.18 * clamped, t2);
+    cg.gain.exponentialRampToValueAtTime(0.001, t2 + 0.15);
+    clatter.connect(cg);
+    cg.connect(this.masterGain);
+    clatter.start(t2);
+    clatter.stop(t2 + 0.16);
+  }
+
+  /**
    * Realistic shattering tempered glass ("sonido de cristales rotos") when smashing a glass bus shelter:
    * 1. Sharp brittle glass-pane crack snap
    * 2. Wide high-frequency crystalline fracture burst
