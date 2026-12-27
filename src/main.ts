@@ -597,6 +597,29 @@ class BadalonaGame {
     } else {
       this.drone.root.visible = false;
       this.orbitYawOffset = 0;
+      const dx = this.drone.position.x;
+      const dz = this.drone.position.z;
+      if (this.inVehicle && this.activeVehicle) {
+        const v = this.activeVehicle;
+        const safe = this.chunks.collider.resolveCircle(dx, dz, v.isMoto ? 0.55 : 1.05);
+        v.placeAt(safe.x, safe.z, this.droneYaw, this.elevation);
+        const surfY = this.chunks.sampleDriveHeight(safe.x, safe.z, this.drone.position.y);
+        if (surfY > v.position.y) {
+          v.position.y = surfY + 0.05;
+          v.prevGroundY = surfY;
+          v.root.position.copy(v.position);
+        }
+      } else {
+        const safe = this.chunks.collider.resolveCircle(dx, dz, 0.55);
+        this.player.spawnAt(
+          safe.x,
+          safe.z,
+          this.droneYaw,
+          this.elevation,
+          (wx, wz, refY) => this.chunks.sampleDriveHeight(wx, wz, refY)
+        );
+      }
+      this.hasPrevCamTarget = false;
     }
   }
 
@@ -642,24 +665,29 @@ class BadalonaGame {
    * via the top-right '🏍️ Moto' button or 'B' key!
    */
   private toggleMoto() {
+    const wasInDrone = this.inDrone;
     if (this.inDrone) {
       this.inDrone = false;
       this.drone.root.visible = false;
       this.hud.setDroneActive(false);
     }
 
-    const curPos =
-      this.inVehicle && this.activeVehicle
+    const curPos = wasInDrone
+      ? this.drone.position.clone()
+      : this.inVehicle && this.activeVehicle
         ? this.activeVehicle.position.clone()
         : this.player.position.clone();
-    const curHeading =
-      this.inVehicle && this.activeVehicle ? this.activeVehicle.heading : this.player.heading;
+    const curHeading = wasInDrone
+      ? this.droneYaw
+      : this.inVehicle && this.activeVehicle
+        ? this.activeVehicle.heading
+        : this.player.heading;
 
-    const switchingToCar = Boolean(this.inVehicle && this.activeVehicle?.isMoto);
+    const switchingToCar = Boolean(!wasInDrone && this.inVehicle && this.activeVehicle?.isMoto);
     const targetVehicle = switchingToCar ? this.primaryCar : this.moto;
 
-    // Park the previous vehicle cleanly 2.6m to the side so they don't overlap!
-    if (this.inVehicle && this.activeVehicle && this.activeVehicle !== targetVehicle) {
+    // Park the previous vehicle cleanly 2.6m to the side when swapping directly between car & moto
+    if (!wasInDrone && this.inVehicle && this.activeVehicle && this.activeVehicle !== targetVehicle) {
       const prev = this.activeVehicle;
       prev.setOccupied(false);
       prev.velX = 0;
@@ -674,16 +702,18 @@ class BadalonaGame {
 
     for (const v of this.vehicles) v.setOccupied(v === targetVehicle);
 
-    // If the target vehicle is farther than 8m away, summon it right under the player facing forward!
-    const distSq =
-      (targetVehicle.position.x - curPos.x) ** 2 + (targetVehicle.position.z - curPos.z) ** 2;
-    if (distSq > 8 * 8 || !this.inVehicle) {
-      const safeRide = this.chunks.collider.resolveCircle(
-        curPos.x,
-        curPos.z,
-        targetVehicle.isMoto ? 0.55 : 1.05
-      );
-      targetVehicle.placeAt(safeRide.x, safeRide.z, curHeading, this.elevation);
+    // Always place the target vehicle right where the drone / current vehicle / player is!
+    const safeRide = this.chunks.collider.resolveCircle(
+      curPos.x,
+      curPos.z,
+      targetVehicle.isMoto ? 0.55 : 1.05
+    );
+    targetVehicle.placeAt(safeRide.x, safeRide.z, curHeading, this.elevation);
+    const surfY = this.chunks.sampleDriveHeight(safeRide.x, safeRide.z, curPos.y);
+    if (surfY > targetVehicle.position.y) {
+      targetVehicle.position.y = surfY + 0.05;
+      targetVehicle.prevGroundY = surfY;
+      targetVehicle.root.position.copy(targetVehicle.position);
     }
 
     this.activeVehicle = targetVehicle;
@@ -692,6 +722,7 @@ class BadalonaGame {
     this.carTurboActive = false;
     this.orbitDist = targetVehicle.isMoto ? 5.4 : 7.4;
     this.orbitYawOffset = 0;
+    if (wasInDrone) this.hasPrevCamTarget = false;
   }
 
   private findNearbyVehicle(): Vehicle | null {

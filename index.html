@@ -22,7 +22,7 @@
             <div id="loading-bar" class="progress-fill"></div>
           </div>
           <ul id="loading-steps" class="loading-steps">
-            <li data-step="0" class="active"><span class="step-icon">⚡</span> Descargando relieve LiDAR 2m ICGC y manifiesto (149 chunks)</li>
+            <li data-step="0" class="active"><span class="step-icon">⚡</span> Descargando relieve LiDAR 2m ICGC y manifiesto (333 chunks)</li>
             <li data-step="1"><span class="step-icon">⏳</span> Construyendo terreno, vías y fachadas 3D alrededor del jugador</li>
             <li data-step="2"><span class="step-icon">⏳</span> Desplegando superdeportivo, moto 400 km/h, tráfico y audio</li>
             <li data-step="3"><span class="step-icon">⏳</span> Horneando minimapa completo y cielo mediterráneo</li>
@@ -31,11 +31,11 @@
             💡 Pulsa <b>Tab</b> o <b>⤢</b> en el minimapa para explorar de Sagrada Família a Montgat.
           </div>
           <div class="loading-meta">
-            <span>193.098 edificios reales</span>
+            <span>278.461 edificios reales</span>
             <span>·</span>
-            <span>65.354 calles</span>
+            <span>125.785 calles</span>
             <span>·</span>
-            <span>149 chunks</span>
+            <span>333 chunks</span>
             <span>·</span>
             <span>LiDAR 2m + Ortofoto ICGC</span>
           </div>
@@ -59,7 +59,8 @@
         </div>
 
         <!-- Top-Right: Controls & Environment Switcher -->
-        <div class="hud-top-right">
+        <div class="hud-top-right" id="hud-top-right">
+          <button id="btn-mobile-menu" class="mobile-menu-toggle" title="Mostrar/ocultar opciones">☰ Opciones</button>
           <div class="toolbar">
             <select id="teleport-select" title="Teletransportar a lugar icónico del Barcelonès Nord">
               <option value="marti_pujol_dalt">📍 Pompeu Fabra · Martí Pujol (al mar)</option>
@@ -216,6 +217,18 @@
               <span data-g="4">4</span>
               <span data-g="5">5</span>
               <span data-g="6">6</span>
+            </div>
+            <!-- Compact mobile telemetry bar (replaces large circular dial on phones) -->
+            <div class="mobile-compact-gauge">
+              <div class="mcg-top">
+                <span class="mcg-speed" id="hud-speed-m">0</span>
+                <span class="mcg-unit">KM/H</span>
+                <span class="mcg-gear" id="hud-gear-m">1</span>
+                <span class="mcg-rpm" id="hud-rpm-m">850</span>
+              </div>
+              <div class="mcg-rpm-track">
+                <div class="mcg-rpm-fill" id="hud-rpm-bar-m"></div>
+              </div>
             </div>
             <div class="vehicle-meta">
               <div class="vehicle-meta-row">

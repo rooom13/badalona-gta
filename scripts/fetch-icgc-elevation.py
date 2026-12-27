@@ -16,8 +16,8 @@ from PIL import Image
 ORIGIN_LAT = 41.44425
 ORIGIN_LON = 2.23350
 BBOX = {
-    "south": 41.3720,
-    "west": 2.1500,
+    "south": 41.3200,
+    "west": 2.0550,
     "north": 41.4820,
     "east": 2.2920,
 }
@@ -74,8 +74,8 @@ def main():
         for tx, ty, img in ex.map(fetch_tile, tile_coords):
             tiles[(tx, ty)] = img
 
-    cols = 320
-    rows = 280
+    cols = 460
+    rows = 400
     values = []
     min_elev = 1e9
     max_elev = -1e9

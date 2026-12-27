@@ -26,7 +26,7 @@ export class Drone {
   public speed = 0;
   public accelLoad = 0; // 0..1+ instantaneous motor thrust / acceleration load
   public altitudeAGL = 0;
-  public speedScale = 1.0; // Mouse-wheel adjustable drone speed multiplier (0.15x .. 3.5x)
+  public speedScale = 1.0; // Mouse-wheel adjustable drone speed multiplier (0.15x .. 12.0x)
 
   constructor() {
     this.root.add(this.bodyGroup);
@@ -103,8 +103,8 @@ export class Drone {
 
   public adjustSpeedScale(deltaY: number) {
     // Scroll up (deltaY < 0) = faster, scroll down (deltaY > 0) = slower!
-    const factor = deltaY < 0 ? 1.18 : 1 / 1.18;
-    this.speedScale = THREE.MathUtils.clamp(this.speedScale * factor, 0.15, 3.5);
+    const factor = deltaY < 0 ? 1.22 : 1 / 1.22;
+    this.speedScale = THREE.MathUtils.clamp(this.speedScale * factor, 0.15, 12.0);
   }
 
   public update(dt: number, input: DroneInput, elevation: ElevationService) {
@@ -112,8 +112,8 @@ export class Drone {
     this.yaw = input.yaw;
     this.pitch = input.pitch;
 
-    const maxSpeed = (input.turbo ? 115 : 36) * this.speedScale;
-    const vertSpeed = (input.turbo ? 55 : 20) * Math.max(0.4, Math.min(2.2, this.speedScale));
+    const maxSpeed = (input.turbo ? 140 : 45) * this.speedScale;
+    const vertSpeed = (input.turbo ? 65 : 24) * Math.max(0.4, Math.min(5.0, this.speedScale));
 
     // Horizontal movement along drone yaw
     const fx = -Math.sin(this.yaw);
@@ -150,7 +150,7 @@ export class Drone {
     this.position.z = THREE.MathUtils.clamp(this.position.z, bounds.minZ + 40, bounds.maxZ - 40);
 
     const groundY = elevation.getHeight(this.position.x, this.position.z) + 1.4;
-    this.position.y = THREE.MathUtils.clamp(this.position.y, groundY, 420);
+    this.position.y = THREE.MathUtils.clamp(this.position.y, groundY, Math.max(850, groundY + 420));
     this.altitudeAGL = Math.max(0, this.position.y - groundY);
     this.speed = this.velocity.length();
 

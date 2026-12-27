@@ -1158,64 +1158,247 @@ kbd {
   color: #0f172a;
 }
 
-/* Compact mobile HUD so minimap & speedometer never overlap the wheel or pedals */
-body.is-mobile .hud-bottom-left {
-  bottom: auto;
-  top: 112px;
-  left: 12px;
-}
-
-body.is-mobile .minimap-frame {
-  width: 108px;
-  height: 108px;
-  border-radius: 12px;
-}
-
-body.is-mobile .hud-bottom-right {
-  bottom: auto;
-  top: 72px;
-  right: 10px;
-  transform: scale(0.68);
-  transform-origin: top right;
-}
-
-body.is-mobile .race-gauge-card .hint-key {
+.mobile-menu-toggle {
   display: none;
 }
 
+.mobile-compact-gauge {
+  display: none;
+}
+
+/* Compact mobile HUD so minimap, speedometer, wheel & pedals never overlap */
+body.is-mobile .hud-bottom-left {
+  bottom: auto;
+  top: 56px;
+  left: 8px;
+}
+
+body.is-mobile .minimap-frame {
+  width: 88px;
+  height: 88px;
+  border-radius: 11px;
+}
+
+body.is-mobile .hud-bottom-right {
+  top: auto;
+  right: auto;
+  left: max(8px, env(safe-area-inset-left));
+  bottom: calc(max(14px, env(safe-area-inset-bottom)) + 128px);
+  transform: none;
+}
+
+body.is-mobile .race-gauge-card {
+  padding: 0;
+  background: none;
+  border: none;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+
+body.is-mobile .race-dial-wrap,
+body.is-mobile .gear-strip,
+body.is-mobile .vehicle-meta {
+  display: none;
+}
+
+body.is-mobile .mobile-compact-gauge {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 128px;
+  padding: 5px 8px;
+  border-radius: 10px;
+  background: rgba(10, 16, 28, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  backdrop-filter: blur(8px);
+}
+
+.mcg-top {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+}
+
+.mcg-speed {
+  font-size: 20px;
+  font-weight: 900;
+  color: #f8fafc;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.mcg-unit {
+  font-size: 9px;
+  font-weight: 700;
+  color: #94a3b8;
+}
+
+.mcg-gear {
+  margin-left: 4px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: rgba(245, 158, 11, 0.22);
+  border: 1px solid rgba(245, 158, 11, 0.65);
+  color: #fbbf24;
+  font-size: 11px;
+  font-weight: 900;
+}
+
+.mcg-rpm {
+  margin-left: auto;
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #cbd5e1;
+  font-variant-numeric: tabular-nums;
+}
+
+.mcg-rpm-track {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.22);
+  overflow: hidden;
+}
+
+.mcg-rpm-fill {
+  width: 10%;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #22c55e, #f59e0b, #ef4444);
+  transition: width 0.05s linear;
+}
+
+.mcg-rpm-fill.turbo {
+  background: linear-gradient(90deg, #0284c7, #38bdf8, #e0f2fe);
+}
+
+.mcg-rpm-fill.redline {
+  background: #ef4444;
+}
+
 body.is-mobile .hud-top-left {
-  top: 10px;
-  left: 10px;
+  top: 8px;
+  left: 8px;
+  max-width: 56vw;
 }
 
 body.is-mobile .location-card {
-  padding: 6px 10px;
+  padding: 5px 9px;
+  border-radius: 10px;
 }
 
 body.is-mobile .street-name {
-  font-size: 13px;
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 body.is-mobile .barrio-name {
-  font-size: 11px;
-}
-
-body.is-mobile .location-sub {
   font-size: 10px;
 }
 
+body.is-mobile .location-sub,
+body.is-mobile .mode-pill {
+  display: none;
+}
+
 body.is-mobile .hud-top-right {
-  top: 10px;
-  right: 10px;
+  top: 8px;
+  right: 8px;
+  align-items: flex-end;
+}
+
+body.is-mobile .mobile-menu-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(10, 16, 28, 0.82);
+  color: #f8fafc;
+  font-size: 11.5px;
+  font-weight: 700;
+  backdrop-filter: blur(8px);
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+body.is-mobile .hud-top-right .toolbar {
+  display: none;
+}
+
+body.is-mobile .hud-top-right.menu-open .toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-width: 72vw;
+  gap: 5px;
+  padding: 7px;
+  border-radius: 12px;
+  background: rgba(10, 16, 28, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(12px);
+}
+
+body.is-mobile .fps-badge {
+  display: none;
 }
 
 body.is-mobile .toolbar select,
 body.is-mobile .toolbar button {
-  height: 30px;
+  height: 28px;
   padding: 0 8px;
   font-size: 11px;
 }
 
+body.is-mobile .touch-wheel-zone {
+  left: max(8px, env(safe-area-inset-left));
+  bottom: max(14px, env(safe-area-inset-bottom));
+  width: 120px;
+  height: 120px;
+}
+
+body.is-mobile .touch-wheel-svg {
+  width: 108px;
+  height: 108px;
+}
+
+body.is-mobile .touch-wheel-hint {
+  bottom: -13px;
+  font-size: 8px;
+}
+
+body.is-mobile .touch-right-cluster {
+  right: max(8px, env(safe-area-inset-right));
+  bottom: max(8px, env(safe-area-inset-bottom));
+  gap: 5px;
+}
+
+body.is-mobile .touch-chip {
+  padding: 5px 8px;
+  font-size: 10px;
+  border-radius: 8px;
+}
+
+body.is-mobile .touch-pedal {
+  width: 56px;
+  height: 66px;
+  border-radius: 12px;
+}
+
+body.is-mobile .pedal-gas {
+  width: 60px;
+  height: 92px;
+}
+
+body.is-mobile .pedal-drift {
+  width: 50px;
+  height: 56px;
+}
+
 body.is-mobile #interact-prompt {
-  bottom: 192px;
+  bottom: 148px;
 }

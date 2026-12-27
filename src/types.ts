@@ -22,6 +22,7 @@ export interface OSMRoad {
   n?: string;
   l?: number;
   o?: number;
+  rb?: number;
   s?: string;
   br?: number;
   tu?: number;

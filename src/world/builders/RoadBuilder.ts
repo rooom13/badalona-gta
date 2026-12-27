@@ -223,6 +223,214 @@ export function buildRoads(
   const roadWidthsComputed: number[] = new Array(nRoads).fill(0);
   const roadTotalLens: number[] = new Array(nRoads).fill(0);
   const roadCumLens: (Float64Array | null)[] = new Array(nRoads).fill(null);
+  const isRoundaboutRoad = new Uint8Array(nRoads);
+  const roundaboutRadius = new Float32Array(nRoads);
+
+  // Pre-detect single-way AND multi-way OSM roundabouts (OSM frequently splits a roundabout into 4-8 separate arcs!)
+  const rbtEpKey = (x: number, z: number) => `${Math.round(x * 2)},${Math.round(z * 2)}`;
+  interface RbtArcInfo {
+    rIdx: number;
+    startK: string;
+    endK: string;
+    len: number;
+    signedTurn: number;
+  }
+  const rbtCandByStart = new Map<string, RbtArcInfo[]>();
+  const rbtCandList: RbtArcInfo[] = [];
+
+  for (let rIdx = 0; rIdx < nRoads; rIdx++) {
+    const road = data.roads[rIdx];
+    if (!DRIVABLE_TYPES.has(road.t) || road.tu === 1 || road.br === 1 || road.p.length < 2) continue;
+    // Authoritative OSM junction=roundabout / junction=circular tag (covers ALL 1,900+ roundabouts generically!)
+    if (road.rb === 1) {
+      isRoundaboutRoad[rIdx] = 1;
+      continue;
+    }
+    if (road.p.length < 3) continue;
+    let totLen = 0;
+    let absTurn = 0;
+    let signedTurn = 0;
+    let prevDx = 0;
+    let prevDz = 0;
+    let hasPrev = false;
+    for (let i = 0; i < road.p.length - 1; i++) {
+      const sdx = road.p[i + 1][0] - road.p[i][0];
+      const sdz = road.p[i + 1][1] - road.p[i][1];
+      const sl = Math.hypot(sdx, sdz);
+      if (sl < 0.05) continue;
+      totLen += sl;
+      const ux = sdx / sl;
+      const uz = sdz / sl;
+      if (hasPrev) {
+        const dot = Math.max(-1, Math.min(1, prevDx * ux + prevDz * uz));
+        const cross = prevDx * uz - prevDz * ux;
+        const ang = Math.atan2(cross, dot);
+        absTurn += Math.abs(ang);
+        signedTurn += ang;
+      }
+      prevDx = ux;
+      prevDz = uz;
+      hasPrev = true;
+    }
+    if (totLen < 3 || totLen > 280) continue;
+    const p0 = road.p[0];
+    const pEnd = road.p[road.p.length - 1];
+    const chord = Math.hypot(pEnd[0] - p0[0], pEnd[1] - p0[1]);
+    // Case 1: Single closed-loop roundabout way
+    if (chord < 1.5 && totLen > 12 && Math.abs(signedTurn) > Math.PI * 1.25 && Math.abs(signedTurn) >= absTurn * 0.78) {
+      isRoundaboutRoad[rIdx] = 1;
+      roundaboutRadius[rIdx] = totLen / (Math.PI * 2);
+      continue;
+    }
+    // Case 2: Candidate arc of a multi-way split roundabout (consistent one-sided curvature, radius 4..48m)
+    if (totLen <= 95 && Math.abs(signedTurn) > 0.16 && Math.abs(signedTurn) >= absTurn * 0.78) {
+      const estR = totLen / Math.abs(signedTurn);
+      if (estR >= 3.5 && estR <= 48) {
+        const startK = rbtEpKey(p0[0], p0[1]);
+        const endK = rbtEpKey(pEnd[0], pEnd[1]);
+        const info: RbtArcInfo = { rIdx, startK, endK, len: totLen, signedTurn };
+        rbtCandList.push(info);
+        let arr = rbtCandByStart.get(startK);
+        if (!arr) {
+          arr = [];
+          rbtCandByStart.set(startK, arr);
+        }
+        arr.push(info);
+      }
+    }
+  }
+
+  // Find closed cycles of same-sign curved candidate arcs (multi-way OSM roundabouts like Montgat's 5-arc Camí Ral!)
+  for (const startArc of rbtCandList) {
+    if (isRoundaboutRoad[startArc.rIdx]) continue;
+    const wantSign = Math.sign(startArc.signedTurn);
+    const pathArcs: RbtArcInfo[] = [startArc];
+    const visitedNodes = new Set<string>([startArc.startK]);
+    const dfs = (curKey: string, accLen: number, accTurn: number, depth: number): boolean => {
+      if (depth > 10 || accLen > 280) return false;
+      if (curKey === startArc.startK && depth >= 2 && Math.abs(accTurn) > Math.PI * 1.15) {
+        const estR = accLen / (Math.PI * 2);
+        for (const a of pathArcs) {
+          isRoundaboutRoad[a.rIdx] = 1;
+          roundaboutRadius[a.rIdx] = estR;
+        }
+        return true;
+      }
+      if (visitedNodes.has(curKey)) return false;
+      visitedNodes.add(curKey);
+      const nexts = rbtCandByStart.get(curKey);
+      if (nexts) {
+        for (const nxt of nexts) {
+          if (Math.sign(nxt.signedTurn) !== wantSign) continue;
+          pathArcs.push(nxt);
+          if (dfs(nxt.endK, accLen + nxt.len, accTurn + nxt.signedTurn, depth + 1)) return true;
+          pathArcs.pop();
+        }
+      }
+      visitedNodes.delete(curKey);
+      return false;
+    };
+    dfs(startArc.endK, startArc.len, startArc.signedTurn, 1);
+  }
+
+  // Group all detected/tagged roundabout ways into connected components to compute exact centroid (cx, cz) & radius R
+  interface RbtComponentInfo {
+    cx: number;
+    cz: number;
+    radius: number;
+    halfW: number;
+  }
+  const rbtAdj = new Map<string, number[]>();
+  const rbtWayIds: number[] = [];
+  for (let rIdx = 0; rIdx < nRoads; rIdx++) {
+    if (!isRoundaboutRoad[rIdx]) continue;
+    rbtWayIds.push(rIdx);
+    const road = data.roads[rIdx];
+    const k0 = rbtEpKey(road.p[0][0], road.p[0][1]);
+    const kN = rbtEpKey(road.p[road.p.length - 1][0], road.p[road.p.length - 1][1]);
+    for (const k of [k0, kN]) {
+      let arr = rbtAdj.get(k);
+      if (!arr) {
+        arr = [];
+        rbtAdj.set(k, arr);
+      }
+      arr.push(rIdx);
+    }
+  }
+  const rbtCompOfRoad: (RbtComponentInfo | null)[] = new Array(nRoads).fill(null);
+  const rbtNodeInfo = new Map<string, RbtComponentInfo>();
+  const rbtVisited = new Uint8Array(nRoads);
+  for (const seed of rbtWayIds) {
+    if (rbtVisited[seed]) continue;
+    const comp: number[] = [];
+    const q = [seed];
+    rbtVisited[seed] = 1;
+    while (q.length > 0) {
+      const cur = q.pop()!;
+      comp.push(cur);
+      const pts = data.roads[cur].p;
+      const ks = [rbtEpKey(pts[0][0], pts[0][1]), rbtEpKey(pts[pts.length - 1][0], pts[pts.length - 1][1])];
+      for (const k of ks) {
+        const nbrs = rbtAdj.get(k);
+        if (!nbrs) continue;
+        for (const nIdx of nbrs) {
+          if (!rbtVisited[nIdx]) {
+            rbtVisited[nIdx] = 1;
+            q.push(nIdx);
+          }
+        }
+      }
+    }
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    let sumLen = 0;
+    for (const id of comp) {
+      const pts = data.roads[id].p;
+      for (let i = 0; i < pts.length; i++) {
+        const [x, z] = pts[i];
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (z < minZ) minZ = z;
+        if (z > maxZ) maxZ = z;
+        if (i + 1 < pts.length) {
+          sumLen += Math.hypot(pts[i + 1][0] - x, pts[i + 1][1] - z);
+        }
+      }
+    }
+    const cx = (minX + maxX) * 0.5;
+    const cz = (minZ + maxZ) * 0.5;
+    const bboxR = Math.max(maxX - minX, maxZ - minZ) * 0.5;
+    const perimR = sumLen / (Math.PI * 2);
+    const estR = Math.max(4.5, Math.min(85, bboxR > 3 ? (bboxR + perimR) * 0.5 : Math.max(perimR, 8)));
+    const info: RbtComponentInfo = { cx, cz, radius: estR, halfW: 3.0 };
+    for (const id of comp) {
+      roundaboutRadius[id] = estR;
+      rbtCompOfRoad[id] = info;
+      for (const pt of data.roads[id].p) {
+        rbtNodeInfo.set(rbtEpKey(pt[0], pt[1]), info);
+      }
+    }
+  }
+
+  // Endpoint tangent table for seamless C1 curve stitching across split OSM road ways (roundabouts, ramps, avenues)
+  interface EpLink {
+    roadIdx: number;
+    atStart: boolean;
+    dirX: number; // unit direction pointing INTO the endpoint if !atStart, or OUT OF the endpoint if atStart
+    dirZ: number;
+    isCar: boolean;
+    isCyc: boolean;
+    isRbt: boolean;
+  }
+  const epLinkMap = new Map<string, EpLink[]>();
+  const addEpLink = (x: number, z: number, link: EpLink) => {
+    const k = rbtEpKey(x, z);
+    let arr = epLinkMap.get(k);
+    if (!arr) {
+      arr = [];
+      epLinkMap.set(k, arr);
+    }
+    arr.push(link);
+  };
 
   const insertSegBox = (buckets: Map<string, SegBox[]>, sb: SegBox) => {
     const pad = sb.halfW + 7;
@@ -248,10 +456,25 @@ export function buildRoads(
     let w = ROAD_WIDTHS[road.t];
     if (!w || road.p.length < 2) continue;
     const isCar = DRIVABLE_TYPES.has(road.t);
+    const isRbt = isRoundaboutRoad[rIdx] === 1;
     if (road.l && road.l >= 1 && isCar) {
       w = Math.min(13.5, Math.max(4.4, road.l * 3.25));
-    } else if (road.o === 1 && (road.t === 'residential' || road.t === 'unclassified')) {
-      w = 4.6;
+    } else if (road.o === 1 && isCar) {
+      // Realistic single-direction divided carriageway widths (prevents parallel dual-carriageway overlap!)
+      if (road.t === 'motorway' || road.t === 'trunk') w = 8.4;
+      else if (road.t === 'primary') w = 6.2;
+      else if (road.t === 'secondary') w = 5.6;
+      else if (road.t === 'tertiary') w = 5.0;
+      else if (road.t === 'residential' || road.t === 'unclassified') w = 4.6;
+      else if (road.t.endsWith('_link')) w = 5.2;
+    }
+    if (isRbt) {
+      // Proportional roundabout ring width: tight roundabouts stay sleek (~5.2-7.2m), huge city roundabouts up to 10.5m
+      const estR = roundaboutRadius[rIdx] || 10;
+      const maxRbtW = estR >= 22 ? Math.min(10.5, Math.max(7.2, estR * 0.34)) : Math.max(5.0, Math.min(7.2, estR * 0.62));
+      w = Math.min(w, maxRbtW);
+      const compInfo = rbtCompOfRoad[rIdx];
+      if (compInfo) compInfo.halfW = Math.max(compInfo.halfW, w * 0.5);
     }
     roadWidthsComputed[rIdx] = w;
 
@@ -268,11 +491,43 @@ export function buildRoads(
     const isCycOrPed = road.t === 'cycleway' || road.t === 'pedestrian';
     if (!isCar && !isCycOrPed) continue;
 
+    // Register endpoints for cross-way C1 tangent stitching (surface roads & cycleways)
+    if (road.br !== 1 && (isCar || road.t === 'cycleway') && acc > 0.2) {
+      const p0 = road.p[0];
+      const p1 = road.p[1];
+      const l0 = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+      if (l0 >= 0.05) {
+        addEpLink(p0[0], p0[1], {
+          roadIdx: rIdx,
+          atStart: true,
+          dirX: (p1[0] - p0[0]) / l0,
+          dirZ: (p1[1] - p0[1]) / l0,
+          isCar,
+          isCyc: road.t === 'cycleway',
+          isRbt,
+        });
+      }
+      const pN = road.p[road.p.length - 1];
+      const pPrev = road.p[road.p.length - 2];
+      const lN = Math.hypot(pN[0] - pPrev[0], pN[1] - pPrev[1]);
+      if (lN >= 0.05) {
+        addEpLink(pN[0], pN[1], {
+          roadIdx: rIdx,
+          atStart: false,
+          dirX: (pN[0] - pPrev[0]) / lN,
+          dirZ: (pN[1] - pPrev[1]) / lN,
+          isCar,
+          isCyc: road.t === 'cycleway',
+          isRbt,
+        });
+      }
+    }
+
     const hw = w * 0.5;
     const isBr = road.br === 1;
     const effLy = isBr ? Math.max(1, road.ly || 1) : 0;
-    const prio = roadPriorityOf(road.t);
-    const sLift = surfaceLiftOf(road.t, isCar, road.t === 'cycleway');
+    const prio = isRbt ? Math.max(5.2, roadPriorityOf(road.t) + 0.35) : roadPriorityOf(road.t);
+    const sLift = surfaceLiftOf(road.t, isCar, road.t === 'cycleway') + (isRbt ? 0.018 : 0);
     const targetBuckets = isCar ? carSegBuckets : nonCarSegBuckets;
     for (let i = 0; i < road.p.length - 1; i++) {
       const [ax, az] = road.p[i];
@@ -852,6 +1107,7 @@ export function buildRoads(
     let targetBuf = asphaltBuf;
     const surf = road.s || '';
     const rName = (road.n || '').toLowerCase();
+    const isRbt = isRoundaboutRoad[rIdx] === 1;
     if (surf === 'wood') targetBuf = woodBuf;
     else if (isCycleway) targetBuf = cycleBuf;
     else if (rName.includes('rambla') && isPedestrian) targetBuf = sauloBuf;
@@ -869,7 +1125,10 @@ export function buildRoads(
     } else if (surf === 'concrete:plates' && !isCarRoad) {
       targetBuf = concreteBuf;
     } else if (isCarRoad) {
-      if (road.t === 'motorway' || road.t === 'trunk' || road.t === 'primary' || (road.l && road.l >= 3)) {
+      if (isRbt) {
+        // Roundabout rings look cleanest with crisp 2-lane dashed markings (or multi-lane on huge wide roundabouts)
+        targetBuf = width >= 6.9 ? asphaltMultiBuf : asphaltBuf;
+      } else if (road.t === 'motorway' || road.t === 'trunk' || (road.t === 'primary' && road.o !== 1) || (road.l && road.l >= 3)) {
         targetBuf = asphaltMultiBuf;
       } else if (road.o === 1 && (road.t === 'residential' || road.t === 'unclassified')) {
         targetBuf = asphaltOneWayBuf;
@@ -885,6 +1144,7 @@ export function buildRoads(
 
     const hasSidewalks =
       !effBridge &&
+      !isRbt &&
       (road.t === 'primary' ||
         road.t === 'secondary' ||
         road.t === 'tertiary' ||
@@ -892,9 +1152,9 @@ export function buildRoads(
         road.t === 'unclassified');
     const sidewalkW = road.t === 'primary' || road.t === 'secondary' ? 2.6 : 1.9;
 
-    const surfaceLift = surfaceLiftOf(road.t, isCarRoad, isCycleway);
+    const surfaceLift = surfaceLiftOf(road.t, isCarRoad, isCycleway) + (isRbt ? 0.018 : 0);
     const baseLift = surfaceLift;
-    const ownPrio = roadPriorityOf(road.t);
+    const ownPrio = isRbt ? Math.max(5.2, roadPriorityOf(road.t) + 0.35) : roadPriorityOf(road.t);
 
     const nPts = road.p.length;
     const smoothVertY = roadGroundY[rIdx]!;
@@ -930,12 +1190,17 @@ export function buildRoads(
       }
     }
 
-    // Precompute mitered vertex normals along the road polyline so curves & roundabouts form a watertight continuous ribbon
+    // Precompute C1 vertex tangents (stitched across split OSM ways!) + mitered vertex normals for smooth rounded curves
     const miterNx = new Float64Array(nPts);
     const miterNz = new Float64Array(nPts);
+    const vTanX = new Float64Array(nPts);
+    const vTanZ = new Float64Array(nPts);
+    const vSmooth = new Uint8Array(nPts);
     const isClosedLoop =
       nPts >= 4 &&
       Math.hypot(road.p[0][0] - road.p[nPts - 1][0], road.p[0][1] - road.p[nPts - 1][1]) < 0.8;
+    const segDirX: number[] = new Array(nPts - 1).fill(0);
+    const segDirZ: number[] = new Array(nPts - 1).fill(0);
     const segNx: number[] = new Array(nPts - 1).fill(0);
     const segNz: number[] = new Array(nPts - 1).fill(0);
     for (let sIdx = 0; sIdx < nPts - 1; sIdx++) {
@@ -943,21 +1208,91 @@ export function buildRoads(
       const sdz = road.p[sIdx + 1][1] - road.p[sIdx][1];
       const sl = Math.hypot(sdx, sdz);
       if (sl >= 0.05) {
+        segDirX[sIdx] = sdx / sl;
+        segDirZ[sIdx] = sdz / sl;
         segNx[sIdx] = -sdz / sl;
         segNz[sIdx] = sdx / sl;
       }
     }
+
+    // Look up stitched incoming/outgoing tangent from continuing OSM way at endpoints (critical for split roundabouts!)
+    const findStitchedDir = (pt: [number, number], ownDirX: number, ownDirZ: number, wantAtStart: boolean) => {
+      if (effBridge || (!isCarRoad && !isCycleway)) return null;
+      const links = epLinkMap.get(rbtEpKey(pt[0], pt[1]));
+      if (!links) return null;
+      let bestDot = 0.48;
+      let best: { dx: number; dz: number; rbtMatch: boolean } | null = null;
+      for (const lk of links) {
+        if (lk.roadIdx === rIdx) continue;
+        if (lk.isCar !== isCarRoad || lk.isCyc !== isCycleway) continue;
+        // If we are at our start (want incoming dir), a neighbor ending here has dirX pointing INTO us; a neighbor starting here has -dirX pointing INTO us
+        let cx = lk.dirX;
+        let cz = lk.dirZ;
+        if (wantAtStart && lk.atStart) {
+          cx = -cx;
+          cz = -cz;
+        } else if (!wantAtStart && !lk.atStart) {
+          cx = -cx;
+          cz = -cz;
+        }
+        const dot = cx * ownDirX + cz * ownDirZ;
+        const rbtMatch = lk.isRbt === isRbt;
+        if (dot > bestDot || (rbtMatch && !best?.rbtMatch && dot > 0.35)) {
+          if (!best || (rbtMatch && !best.rbtMatch) || (rbtMatch === best.rbtMatch && dot > bestDot)) {
+            bestDot = dot;
+            best = { dx: cx, dz: cz, rbtMatch };
+          }
+        }
+      }
+      return best;
+    };
+
+    const startStitched = !isClosedLoop && nPts >= 2 ? findStitchedDir(road.p[0], segDirX[0], segDirZ[0], true) : null;
+    const endStitched =
+      !isClosedLoop && nPts >= 2 ? findStitchedDir(road.p[nPts - 1], segDirX[nPts - 2], segDirZ[nPts - 2], false) : null;
+
     for (let k = 0; k < nPts; k++) {
       let prevIdx = k - 1;
       let nextIdx = k;
       if (k === 0) prevIdx = isClosedLoop ? nPts - 2 : 0;
       if (k === nPts - 1) nextIdx = isClosedLoop ? 0 : nPts - 2;
-      while (prevIdx > 0 && segNx[prevIdx] === 0 && segNz[prevIdx] === 0) prevIdx--;
-      while (nextIdx < nPts - 2 && segNx[nextIdx] === 0 && segNz[nextIdx] === 0) nextIdx++;
-      const n0x = segNx[prevIdx] ?? 0;
-      const n0z = segNz[prevIdx] ?? 0;
-      const n1x = segNx[nextIdx] ?? n0x;
-      const n1z = segNz[nextIdx] ?? n0z;
+      while (prevIdx > 0 && segDirX[prevIdx] === 0 && segDirZ[prevIdx] === 0) prevIdx--;
+      while (nextIdx < nPts - 2 && segDirX[nextIdx] === 0 && segDirZ[nextIdx] === 0) nextIdx++;
+      let d0x = segDirX[prevIdx] ?? 0;
+      let d0z = segDirZ[prevIdx] ?? 0;
+      let d1x = segDirX[nextIdx] ?? d0x;
+      let d1z = segDirZ[nextIdx] ?? d0z;
+      if (k === 0 && startStitched) {
+        d0x = startStitched.dx;
+        d0z = startStitched.dz;
+      } else if (k === nPts - 1 && endStitched) {
+        d1x = endStitched.dx;
+        d1z = endStitched.dz;
+      }
+      const n0x = -d0z;
+      const n0z = d0x;
+      const n1x = -d1z;
+      const n1z = d1x;
+
+      let tx = d0x + d1x;
+      let tz = d0z + d1z;
+      const tLen = Math.hypot(tx, tz);
+      const dirDot = d0x * d1x + d0z * d1z;
+      if (tLen > 1e-4) {
+        tx /= tLen;
+        tz /= tLen;
+        vTanX[k] = tx;
+        vTanZ[k] = tz;
+        // Enable C1 Hermite curve rounding whenever adjacent segments bend smoothly (< ~72 deg)
+        const hasTurn = (k > 0 && k < nPts - 1) || isClosedLoop || (k === 0 && !!startStitched) || (k === nPts - 1 && !!endStitched);
+        if (hasTurn && dirDot > 0.30 && dirDot < 0.9995) {
+          vSmooth[k] = 1;
+        }
+      } else {
+        vTanX[k] = d1x;
+        vTanZ[k] = d1z;
+      }
+
       let mx = n0x + n1x;
       let mz = n0z + n1z;
       const mLen = Math.hypot(mx, mz);
@@ -968,7 +1303,7 @@ export function buildRoads(
         mx /= mLen;
         mz /= mLen;
         const dot = mx * n1x + mz * n1z;
-        const mScale = dot > 0.42 ? Math.min(1.5, 1.0 / dot) : 1.0;
+        const mScale = dot > 0.42 ? Math.min(1.45, 1.0 / dot) : 1.0;
         miterNx[k] = mx * mScale;
         miterNz[k] = mz * mScale;
       }
@@ -987,8 +1322,12 @@ export function buildRoads(
         namedSegments.push({ ax, az, bx, bz, name: road.n, type: road.t, width, length: segLen });
       }
 
-      // Fine 2.6m longitudinal steps on car roads so hills & curves flow smoothly without planar chords
-      const steps = Math.max(1, Math.ceil(segLen / (isCarRoad ? 2.6 : 4.2)));
+      const useCurve = (isCarRoad || isCycleway) && !effBridge && (vSmooth[i] === 1 || vSmooth[i + 1] === 1);
+      // Ultra-smooth 1.4m steps on roundabouts, 2.4m on car roads/curves so lanes are genuinely rounded
+      const steps = Math.max(
+        isRbt ? 3 : useCurve ? 2 : 1,
+        Math.ceil(segLen / (isRbt ? 1.4 : isCarRoad ? 2.4 : isCycleway ? 2.2 : 4.2))
+      );
       const px = (-dz / segLen) * halfW;
       const pz = (dx / segLen) * halfW;
       const nxUnit = -dz / segLen;
@@ -1135,8 +1474,9 @@ export function buildRoads(
             containerBays.push([cxPos, cy, czPos, segHeading]);
           }
         }
-        // Parallel-parked cars across Zona Blava one-way bays AND two-way urban streets/avenues (outside motorways/bridges/tunnels)
+        // Parallel-parked cars across Zona Blava one-way bays AND two-way urban streets/avenues (outside roundabouts/motorways/bridges/tunnels)
         const allowUrbanParking =
+          !isRbt &&
           (targetBuf === asphaltOneWayBuf ||
             ((targetBuf === asphaltBuf ||
               (targetBuf === asphaltMultiBuf && road.t !== 'motorway' && road.t !== 'trunk')) &&
@@ -1257,24 +1597,89 @@ export function buildRoads(
         abutmentZeroCushionNodes.has(kSegEnd) || (groundNodeCount.get(kSegEnd) || 0) > 1;
       const txUnit = dx / segLen;
       const tzUnit = dz / segLen;
+      // C1 Cubic Hermite curve evaluator for smooth rounded lanes on roundabouts & curved roads
+      const hT0x = (vSmooth[i] ? vTanX[i] : txUnit) * segLen;
+      const hT0z = (vSmooth[i] ? vTanZ[i] : tzUnit) * segLen;
+      const hT1x = (vSmooth[i + 1] ? vTanX[i + 1] : txUnit) * segLen;
+      const hT1z = (vSmooth[i + 1] ? vTanZ[i + 1] : tzUnit) * segLen;
+      const evalRibbonAt = (t: number) => {
+        if (!useCurve) {
+          const cx = ax + dx * t;
+          const cz = az + dz * t;
+          const pvx = m0x + (m1x - m0x) * t;
+          const pvz = m0z + (m1z - m0z) * t;
+          const uvx = u0x + (u1x - u0x) * t;
+          const uvz = u0z + (u1z - u0z) * t;
+          return { cx, cz, pvx, pvz, uvx, uvz, tx: txUnit, tz: tzUnit };
+        }
+        const t2 = t * t;
+        const t3 = t2 * t;
+        const h00 = 2 * t3 - 3 * t2 + 1;
+        const h10 = t3 - 2 * t2 + t;
+        const h01 = -2 * t3 + 3 * t2;
+        const h11 = t3 - t2;
+        const cx = h00 * ax + h10 * hT0x + h01 * bx + h11 * hT1x;
+        const cz = h00 * az + h10 * hT0z + h01 * bz + h11 * hT1z;
+
+        const d00 = 6 * t2 - 6 * t;
+        const d10 = 3 * t2 - 4 * t + 1;
+        const d01 = -6 * t2 + 6 * t;
+        const d11 = 3 * t2 - 2 * t;
+        let dtx = d00 * ax + d10 * hT0x + d01 * bx + d11 * hT1x;
+        let dtz = d00 * az + d10 * hT0z + d01 * bz + d11 * hT1z;
+        const dLen = Math.hypot(dtx, dtz);
+        if (dLen > 1e-4) {
+          dtx /= dLen;
+          dtz /= dLen;
+        } else {
+          dtx = txUnit;
+          dtz = tzUnit;
+        }
+        const uvx = -dtz;
+        const uvz = dtx;
+        return { cx, cz, pvx: uvx * halfW, pvz: uvz * halfW, uvx, uvz, tx: dtx, tz: dtz };
+      };
+
+      const startArmRbt = !isRbt && !effBridge && isCarRoad && i === 0 ? rbtNodeInfo.get(rbtEpKey(ax, az)) || null : null;
+      const endArmRbt = !isRbt && !effBridge && isCarRoad && i === road.p.length - 2 ? rbtNodeInfo.get(rbtEpKey(bx, bz)) || null : null;
+      const clampOutsideRbtIsland = (vx: number, vz: number, rbt: RbtComponentInfo | null): [number, number] => {
+        if (!rbt) return [vx, vz];
+        const rx = vx - rbt.cx;
+        const rz = vz - rbt.cz;
+        const dist = Math.hypot(rx, rz);
+        const minR = Math.max(1.2, rbt.radius - rbt.halfW * 0.72);
+        if (dist > 0.05 && dist < minR) {
+          const s = minR / dist;
+          return [rbt.cx + rx * s, rbt.cz + rz * s];
+        }
+        return [vx, vz];
+      };
 
       for (let s = 0; s < steps; s++) {
         const t0 = s / steps;
         const t1 = (s + 1) / steps;
-        const x0 = ax + dx * t0;
-        const z0 = az + dz * t0;
-        const x1 = ax + dx * t1;
-        const z1 = az + dz * t1;
+        const rp0 = evalRibbonAt(t0);
+        const rp1 = evalRibbonAt(t1);
+        const x0 = rp0.cx, z0 = rp0.cz;
+        const x1 = rp1.cx, z1 = rp1.cz;
 
-        const p0x = m0x + (m1x - m0x) * t0;
-        const p0z = m0z + (m1z - m0z) * t0;
-        const p1x = m0x + (m1x - m0x) * t1;
-        const p1z = m0z + (m1z - m0z) * t1;
+        let l0x = x0 + rp0.pvx, l0z = z0 + rp0.pvz;
+        let r0x = x0 - rp0.pvx, r0z = z0 - rp0.pvz;
+        let l1x = x1 + rp1.pvx, l1z = z1 + rp1.pvz;
+        let r1x = x1 - rp1.pvx, r1z = z1 - rp1.pvz;
 
-        const l0x = x0 + p0x, l0z = z0 + p0z;
-        const r0x = x0 - p0x, r0z = z0 - p0z;
-        const l1x = x1 + p1x, l1z = z1 + p1z;
-        const r1x = x1 - p1x, r1z = z1 - p1z;
+        if (startArmRbt && segLen * t0 < 12) {
+          [l0x, l0z] = clampOutsideRbtIsland(l0x, l0z, startArmRbt);
+          [r0x, r0z] = clampOutsideRbtIsland(r0x, r0z, startArmRbt);
+          [l1x, l1z] = clampOutsideRbtIsland(l1x, l1z, startArmRbt);
+          [r1x, r1z] = clampOutsideRbtIsland(r1x, r1z, startArmRbt);
+        }
+        if (endArmRbt && segLen * (1 - t1) < 12) {
+          [l0x, l0z] = clampOutsideRbtIsland(l0x, l0z, endArmRbt);
+          [r0x, r0z] = clampOutsideRbtIsland(r0x, r0z, endArmRbt);
+          [l1x, l1z] = clampOutsideRbtIsland(l1x, l1z, endArmRbt);
+          [r1x, r1z] = clampOutsideRbtIsland(r1x, r1z, endArmRbt);
+        }
 
         const dist0 = accumLen + segLen * t0;
         const dist1 = accumLen + segLen * t1;
@@ -1375,23 +1780,18 @@ export function buildRoads(
           const ct1 = Math.min(t1, swMaxT);
           const isFirstCap = t0 <= swMinT && t1 > swMinT;
           const isLastCap = t0 < swMaxT && t1 >= swMaxT;
-          const sx0 = ax + dx * ct0, sz0 = az + dz * ct0;
-          const sx1 = ax + dx * ct1, sz1 = az + dz * ct1;
+          const sw0 = evalRibbonAt(ct0);
+          const sw1 = evalRibbonAt(ct1);
 
-          const swP0x = m0x + (m1x - m0x) * ct0, swP0z = m0z + (m1z - m0z) * ct0;
-          const swP1x = m0x + (m1x - m0x) * ct1, swP1z = m0z + (m1z - m0z) * ct1;
-          const swU0x = u0x + (u1x - u0x) * ct0, swU0z = u0z + (u1z - u0z) * ct0;
-          const swU1x = u0x + (u1x - u0x) * ct1, swU1z = u0z + (u1z - u0z) * ct1;
+          const slIn0x = sw0.cx + sw0.pvx, slIn0z = sw0.cz + sw0.pvz;
+          const slIn1x = sw1.cx + sw1.pvx, slIn1z = sw1.cz + sw1.pvz;
+          const srIn0x = sw0.cx - sw0.pvx, srIn0z = sw0.cz - sw0.pvz;
+          const srIn1x = sw1.cx - sw1.pvx, srIn1z = sw1.cz - sw1.pvz;
 
-          const slIn0x = sx0 + swP0x, slIn0z = sz0 + swP0z;
-          const slIn1x = sx1 + swP1x, slIn1z = sz1 + swP1z;
-          const srIn0x = sx0 - swP0x, srIn0z = sz0 - swP0z;
-          const srIn1x = sx1 - swP1x, srIn1z = sz1 - swP1z;
-
-          const slOut0x = slIn0x + swU0x * sidewalkW, slOut0z = slIn0z + swU0z * sidewalkW;
-          const slOut1x = slIn1x + swU1x * sidewalkW, slOut1z = slIn1z + swU1z * sidewalkW;
-          const srOut0x = srIn0x - swU0x * sidewalkW, srOut0z = srIn0z - swU0z * sidewalkW;
-          const srOut1x = srIn1x - swU1x * sidewalkW, srOut1z = srIn1z - swU1z * sidewalkW;
+          const slOut0x = slIn0x + sw0.uvx * sidewalkW, slOut0z = slIn0z + sw0.uvz * sidewalkW;
+          const slOut1x = slIn1x + sw1.uvx * sidewalkW, slOut1z = slIn1z + sw1.uvz * sidewalkW;
+          const srOut0x = srIn0x - sw0.uvx * sidewalkW, srOut0z = srIn0z - sw0.uvz * sidewalkW;
+          const srOut1x = srIn1x - sw1.uvx * sidewalkW, srOut1z = srIn1z - sw1.uvz * sidewalkW;
 
           const subSpan = Math.max(1e-4, t1 - t0);
           const f0 = (ct0 - t0) / subSpan;
@@ -1535,13 +1935,15 @@ export function buildRoads(
     }
   }
 
-  // Stamp seamless 12-sided rounded asphalt underlay discs 14mm BELOW road markings at bends & intersections
-  // (closes all outer V-notches between angled road quads while NEVER blotting out arrows, dashes, or blue lines!)
+  // Stamp slope-conforming asphalt underlay discs strictly at non-roundabout multi-road intersections (deg >= 3)
+  // Roundabout nodes are skipped because the continuous C1 Hermite circular ring already seals the merge cleanly!
   const jSides = 12;
   for (const jn of junctionNodes.values()) {
-    if (jn.deg < 2 || jn.radius < 2.0) continue;
-    const r = jn.radius * 0.99;
-    const jy = jn.minY - 0.014;
+    if (jn.deg < 3 || jn.radius < 2.0) continue;
+    if (rbtNodeInfo.has(rbtEpKey(jn.x, jn.z))) continue;
+    const r = Math.min(jn.radius * 0.90, 4.4);
+    const centerG = elevation.getHeight(jn.x, jn.z);
+    const centerY = jn.minY - 0.024;
     for (let s = 0; s < jSides; s++) {
       const a0 = (s / jSides) * Math.PI * 2;
       const a1 = ((s + 1) / jSides) * Math.PI * 2;
@@ -1549,7 +1951,9 @@ export function buildRoads(
       const z0 = jn.z + Math.sin(a0) * r;
       const x1 = jn.x + Math.cos(a1) * r;
       const z1 = jn.z + Math.sin(a1) * r;
-      junctionUnderlayBuf.pos.push(jn.x, jy, jn.z, x1, jy, z1, x0, jy, z0);
+      const y0 = centerY + (elevation.getHeight(x0, z0) - centerG);
+      const y1 = centerY + (elevation.getHeight(x1, z1) - centerG);
+      junctionUnderlayBuf.pos.push(jn.x, centerY, jn.z, x1, y1, z1, x0, y0, z0);
       junctionUnderlayBuf.norm.push(0, 1, 0, 0, 1, 0, 0, 1, 0);
       junctionUnderlayBuf.uv.push(0.5, 0.5, 0.5, 0.5, 0.5, 0.5);
     }

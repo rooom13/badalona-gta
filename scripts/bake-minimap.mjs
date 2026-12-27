@@ -7,7 +7,7 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 const CHUNKS_DIR = path.join(ROOT_DIR, 'public', 'data', 'chunks');
 const OUT_FILE = path.join(ROOT_DIR, 'public', 'data', 'minimap-roads.json');
 
-const MIN_DIST_SQ = 3 * 3; // 3 meters minimum spacing between consecutive points
+const MIN_DIST_SQ = 4 * 4; // 4 meters minimum spacing between consecutive points
 
 function simplifyAndQuantize(pts) {
   if (!Array.isArray(pts) || pts.length < 2) return null;

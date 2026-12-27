@@ -63,6 +63,12 @@ export class HUD {
   private btnDrone = document.getElementById('btn-drone')!;
   private vehicleHintEl = document.getElementById('hud-vehicle-hint')!;
   private speedEl = document.getElementById('hud-speed')!;
+  private speedMobileEl = document.getElementById('hud-speed-m');
+  private gearMobileEl = document.getElementById('hud-gear-m');
+  private rpmMobileEl = document.getElementById('hud-rpm-m');
+  private rpmBarMobileEl = document.getElementById('hud-rpm-bar-m');
+  private topRightEl = document.getElementById('hud-top-right');
+  private btnMobileMenu = document.getElementById('btn-mobile-menu');
   private rpmNumEl = document.getElementById('hud-rpm-num')!;
   private gearEl = document.getElementById('hud-gear')!;
   private turboPillEl = document.getElementById('hud-turbo-pill')!;
@@ -132,6 +138,11 @@ export class HUD {
     { x: -3872, z: 4547, tag: 'Glòries', color: '#a855f7' }, // Plaça de les Glòries
     { x: -4932, z: 4525, tag: 'Sagrada', color: '#f43f5e' }, // Sagrada Família
     { x: -3596, z: 7074, tag: 'BCNeta', color: '#38bdf8' }, // Barceloneta
+    { x: -5299, z: 6373, tag: 'Pl.Cat', color: '#f59e0b' }, // Plaça Catalunya
+    { x: -5691, z: 8978, tag: 'Montjuïc', color: '#22c55e' }, // Montjuïc
+    { x: -9237, z: 7052, tag: 'CampNou', color: '#3b82f6' }, // Camp Nou
+    { x: -9588, z: 2421, tag: 'Tibidabo', color: '#ec4899' }, // Tibidabo
+    { x: -5466, z: 10715, tag: 'PortBCN', color: '#06b6d4' }, // Port de Barcelona
   ];
 
   constructor() {
@@ -166,7 +177,7 @@ export class HUD {
     });
     this.btnMapZoomOut.addEventListener('click', (e) => {
       e.stopPropagation();
-      this.mapExpandedPxPerM = Math.max(0.045, this.mapExpandedPxPerM / 1.4);
+      this.mapExpandedPxPerM = Math.max(0.032, this.mapExpandedPxPerM / 1.4);
     });
     this.btnMapCenter.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -213,7 +224,7 @@ export class HUD {
         e.preventDefault();
         e.stopPropagation();
         const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
-        this.mapExpandedPxPerM = Math.max(0.045, Math.min(1.15, this.mapExpandedPxPerM * factor));
+        this.mapExpandedPxPerM = Math.max(0.032, Math.min(1.15, this.mapExpandedPxPerM * factor));
       },
       { passive: false }
     );
@@ -221,6 +232,14 @@ export class HUD {
     this.minimapContainer.addEventListener('click', (e) => {
       if (this.minimapExpanded && e.target === this.minimapContainer) {
         this.toggleMinimapExpanded(false);
+      }
+    });
+
+    this.btnMobileMenu?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const open = this.topRightEl?.classList.toggle('menu-open') ?? false;
+      if (this.btnMobileMenu) {
+        this.btnMobileMenu.textContent = open ? '✕ Cerrar' : '☰ Opciones';
       }
     });
 
@@ -577,6 +596,15 @@ export class HUD {
       this.rpmArcEl.setAttribute('stroke', v.turboActive ? 'url(#rpm-turbo-grad)' : 'url(#rpm-arc-grad)');
       const needleAngle = -135 + rpmFrac * 270;
       this.rpmNeedleEl.setAttribute('transform', `rotate(${needleAngle.toFixed(1)} 110 110)`);
+
+      if (this.speedMobileEl) this.speedMobileEl.textContent = String(kmh);
+      if (this.gearMobileEl) this.gearMobileEl.textContent = v.gear;
+      if (this.rpmMobileEl) this.rpmMobileEl.textContent = `${v.rpmValue.toLocaleString('es-ES')} RPM`;
+      if (this.rpmBarMobileEl) {
+        this.rpmBarMobileEl.style.width = `${(rpmFrac * 100).toFixed(1)}%`;
+        this.rpmBarMobileEl.classList.toggle('turbo', v.turboActive);
+        this.rpmBarMobileEl.classList.toggle('redline', atRedline && !v.turboActive);
+      }
 
       this.turboPillEl.classList.toggle('hidden', !v.turboActive);
       this.vehicleHudEl.classList.toggle('turbo-mode', v.turboActive);

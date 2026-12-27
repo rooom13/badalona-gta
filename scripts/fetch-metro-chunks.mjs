@@ -15,8 +15,8 @@ import path from 'node:path';
 
 const ORIGIN = { lat: 41.44425, lon: 2.23350 };
 const BBOX = {
-  south: 41.3720,
-  west: 2.1500,
+  south: 41.3200,
+  west: 2.0550,
   north: 41.4820,
   east: 2.2920,
 };
@@ -33,14 +33,31 @@ function latLonToXZ(lat, lon) {
 }
 
 const OVERPASS_ENDPOINTS = [
-  'https://overpass-api.de/api/interpreter',
   'https://overpass.kumi.systems/api/interpreter',
+  'https://overpass.kumi.systems/api/interpreter',
+  'https://overpass.private.coffee/api/interpreter',
 ];
 
 async function fetchTileOverpass(s, w, n, e, label) {
+  // Skip pure open-sea tiles southeast of the coastline
+  if ((n < 41.385 && w > 2.205) || (n < 41.415 && w > 2.235) || (n < 41.445 && w > 2.265)) {
+    console.log(`  [${label}] SKIP (open sea)`);
+    return [];
+  }
+  const cacheDir = path.resolve('.cache/overpass-tiles');
+  const cacheFile = path.join(cacheDir, `${label}_${s.toFixed(4)}_${w.toFixed(4)}.json`);
+  try {
+    const cached = await fs.readFile(cacheFile, 'utf8');
+    const parsed = JSON.parse(cached);
+    console.log(`  [${label}] CACHED: ${parsed.length} elements`);
+    return parsed;
+  } catch {
+    // Cache miss
+  }
+
   const bboxStr = `${s.toFixed(5)},${w.toFixed(5)},${n.toFixed(5)},${e.toFixed(5)}`;
   const query = `
-[out:json][timeout:120];
+[out:json][timeout:180];
 (
   way["building"](${bboxStr});
   relation["building"](${bboxStr});
@@ -65,7 +82,7 @@ out body;
 out skel qt;
 `;
 
-  for (let attempt = 0; attempt < 4; attempt++) {
+  for (let attempt = 0; attempt < 8; attempt++) {
     const endpoint = OVERPASS_ENDPOINTS[attempt % OVERPASS_ENDPOINTS.length];
     try {
       const res = await fetch(endpoint, {
@@ -79,15 +96,17 @@ out skel qt;
       });
       if (!res.ok) {
         console.warn(`  [${label}] HTTP ${res.status} on ${endpoint}, retrying...`);
-        await new Promise((r) => setTimeout(r, 2500 * (attempt + 1)));
+        await new Promise((r) => setTimeout(r, 4000 * (attempt + 1)));
         continue;
       }
       const json = await res.json();
       console.log(`  [${label}] OK: ${json.elements.length} elements`);
+      await fs.mkdir(cacheDir, { recursive: true });
+      await fs.writeFile(cacheFile, JSON.stringify(json.elements));
       return json.elements;
     } catch (err) {
       console.warn(`  [${label}] Error: ${err.message}, retrying...`);
-      await new Promise((r) => setTimeout(r, 2500 * (attempt + 1)));
+      await new Promise((r) => setTimeout(r, 4000 * (attempt + 1)));
     }
   }
   throw new Error(`Failed to fetch tile ${label} after retries`);
@@ -273,9 +292,9 @@ function makeEmptyChunk(cx, cz) {
 }
 
 async function main() {
-  // Fetch full ~145 km² bbox in a 4x4 grid (16 tiles) to stay well within Overpass limits
-  const rows = 4;
-  const cols = 4;
+  // Fetch full ~356 km² bbox (all of Barcelona, Badalona, Santa Coloma, Sant Adrià & Montgat) in a 6x6 grid (36 tiles)
+  const rows = 6;
+  const cols = 6;
   const dLat = (BBOX.north - BBOX.south) / rows;
   const dLon = (BBOX.east - BBOX.west) / cols;
 
@@ -451,12 +470,14 @@ async function main() {
     } else if (tags.highway) {
       const lanes = tags.lanes ? parseInt(tags.lanes, 10) : undefined;
       const layer = tags.layer ? parseInt(tags.layer, 10) : 0;
+      const isRbt = tags.junction === 'roundabout' || tags.junction === 'circular';
       const roadObj = {
         p: pts,
         t: tags.highway,
         n: tags.name || undefined,
         l: Number.isFinite(lanes) ? lanes : undefined,
-        o: tags.oneway === 'yes' ? 1 : undefined,
+        o: tags.oneway === 'yes' || isRbt ? 1 : undefined,
+        rb: isRbt ? 1 : undefined,
         s: tags.surface || undefined,
         br: tags.bridge === 'yes' ? 1 : undefined,
         tu: tags.tunnel === 'yes' ? 1 : undefined,
