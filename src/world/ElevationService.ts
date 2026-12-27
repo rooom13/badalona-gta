@@ -10,11 +10,53 @@ export class ElevationService {
   private smoothed: Float32Array;
   private cosOrigin: number;
 
-  constructor(data: BadalonaElevationData) {
+  constructor(data: BadalonaElevationData, predecoded?: Float32Array) {
     this.data = data;
     this.cosOrigin = Math.cos(data.origin.lat * DEG2RAD);
-    // Apply a light 3x3 Gaussian pass so 30m SRTM steps feel smooth for wheels
-    this.smoothed = this.smoothGrid(data.values, data.cols, data.rows);
+    if (predecoded) {
+      // High-res ICGC 2m LiDAR PNG (~6.5m spacing): preserve exact sharp embankments & cliffs (no blur!)
+      this.smoothed = predecoded;
+    } else if (data.values && data.values.length > 0) {
+      // Coarse JSON grid fallback: apply light 3x3 Gaussian pass
+      this.smoothed = this.smoothGrid(data.values, data.cols, data.rows);
+    } else {
+      this.smoothed = new Float32Array(data.cols * data.rows);
+    }
+  }
+
+  public static async load(baseUrl: string): Promise<ElevationService> {
+    const metaRes = await fetch(`${baseUrl}data/world-elevation.json`);
+    if (!metaRes.ok) {
+      throw new Error(`HTTP ${metaRes.status} loading world-elevation.json`);
+    }
+    const data: BadalonaElevationData = await metaRes.json();
+    if (!data.pngFile) {
+      return new ElevationService(data);
+    }
+
+    const pngUrl = `${baseUrl}${data.pngFile.replace(/^\//, '')}`;
+    const pngRes = await fetch(pngUrl);
+    if (!pngRes.ok) {
+      throw new Error(`HTTP ${pngRes.status} loading ${data.pngFile}`);
+    }
+    const blob = await pngRes.blob();
+    const bmp = await createImageBitmap(blob, { colorSpaceConversion: 'none' });
+    const canvas = document.createElement('canvas');
+    canvas.width = data.cols;
+    canvas.height = data.rows;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+    ctx.drawImage(bmp, 0, 0, data.cols, data.rows);
+    bmp.close();
+
+    const rgba = ctx.getImageData(0, 0, data.cols, data.rows).data;
+    const total = data.cols * data.rows;
+    const heights = new Float32Array(total);
+    const scale = data.scale ?? 0.02;
+    for (let i = 0; i < total; i++) {
+      const o = i * 4;
+      heights[i] = ((rgba[o] << 8) | rgba[o + 1]) * scale;
+    }
+    return new ElevationService(data, heights);
   }
 
   private smoothGrid(values: number[], cols: number, rows: number): Float32Array {
@@ -143,15 +185,15 @@ export class ElevationService {
     );
 
     const val = Math.max(0, this.catmullRom(row0, row1, row2, row3, tz));
-    // Full true-scale ICGC 2m LiDAR relief (slight 1.15x perceptual boost so urban slopes feel genuinely dramatic!)
-    return val * 1.15;
+    // True 1:1 real-world ICGC 2m LiDAR altitude in meters (zero vertical exaggeration!)
+    return val;
   }
 
   /**
    * Returns raw unscaled ICGC 2m LiDAR altitude in meters above sea level for HUD readout.
    */
   public getRealAltitudeMeters(x: number, z: number): number {
-    return this.getHeight(x, z) / 1.15;
+    return this.getHeight(x, z);
   }
 
   /**

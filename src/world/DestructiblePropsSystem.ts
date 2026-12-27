@@ -75,8 +75,8 @@ export function updateDynamicContainers(
       if (!c.awake) continue;
       awakeList.push(c);
 
-      // 2. Integrate weighty 3D ballistic motion, building-wall bounce, tumbling rotation & ground friction
-      c.vy -= 22.0 * clampedDt;
+      // 2. Integrate weighty 3D ballistic motion under true 9.81 m/s² Earth gravity
+      c.vy -= 9.81 * clampedDt;
       c.x += c.vx * clampedDt;
       c.y += c.vy * clampedDt;
       c.z += c.vz * clampedDt;
@@ -364,8 +364,8 @@ export function updateDynamicBusStops(
 
       if (!st.awake) continue;
 
-      // 2. Integrate collapsed steel shelter & totem tumbling physics
-      st.vy -= 22.0 * clampedDt;
+      // 2. Integrate collapsed steel shelter & totem tumbling physics (true 9.81 m/s² gravity)
+      st.vy -= 9.81 * clampedDt;
       st.x += st.vx * clampedDt;
       st.y += st.vy * clampedDt;
       st.z += st.vz * clampedDt;
@@ -894,8 +894,8 @@ export function updateParkedCarHits(
 
       if (!pc.awake) continue;
 
-      // 2. Integrate heavy rigid-body skid physics, wall bounce & terrain height
-      pc.vy -= 22.0 * clampedDt;
+      // 2. Integrate heavy rigid-body skid physics, wall bounce & terrain height (true 9.81 m/s² gravity)
+      pc.vy -= 9.81 * clampedDt;
       pc.x += pc.vx * clampedDt;
       pc.y += pc.vy * clampedDt;
       pc.z += pc.vz * clampedDt;

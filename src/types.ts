@@ -150,7 +150,9 @@ export interface BadalonaElevationData {
   rows: number;
   minElev: number;
   maxElev: number;
-  values: number[];
+  values?: number[];
+  pngFile?: string;
+  scale?: number;
 }
 
 export type TimeOfDay = 'day' | 'sunset' | 'night';

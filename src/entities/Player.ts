@@ -359,10 +359,10 @@ export class Player {
     const floorY = groundY;
 
     if (input.jump && this.grounded) {
-      this.vy = 5.8;
+      this.vy = 4.65; // ~1.10m athletic jump under true 9.81 m/s² Earth gravity
       this.grounded = false;
     }
-    this.vy -= 18.0 * clampedDt;
+    this.vy -= 9.81 * clampedDt;
     this.position.y += this.vy * clampedDt;
 
     if (this.position.y <= floorY) {

@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import './style.css';
 import type {
-  BadalonaElevationData,
   CameraMode,
   TeleportLocation,
   TimeOfDay,
@@ -203,23 +202,20 @@ class BadalonaGame {
     }, 2400);
 
     try {
-      this.updateProgress(14, 'Descargando relieve LiDAR 2m ICGC y manifiesto (149 chunks)...', 0);
+      this.updateProgress(14, 'Descargando relieve LiDAR 2m Ultra-HD (4096×3600) y manifiesto (333 chunks)...', 0);
       const base = import.meta.env.BASE_URL;
-      const [manRes, elevRes] = await Promise.all([
+      const [manRes, elevation] = await Promise.all([
         fetch(`${base}data/world-manifest.json`),
-        fetch(`${base}data/world-elevation.json`),
+        ElevationService.load(base),
       ]);
-      if (!manRes.ok || !elevRes.ok) {
-        throw new Error(`HTTP ${manRes.status}/${elevRes.status} cargando datos base`);
+      if (!manRes.ok) {
+        throw new Error(`HTTP ${manRes.status} cargando world-manifest.json`);
       }
-      const [manifest, elevData]: [WorldManifest, BadalonaElevationData] = await Promise.all([
-        manRes.json(),
-        elevRes.json(),
-      ]);
+      const manifest: WorldManifest = await manRes.json();
 
-      this.updateProgress(42, 'Calculando mallas de elevación LiDAR y preparando streaming 3D...', 1);
+      this.updateProgress(42, 'Inicializando relieve LiDAR 1:1 (4.8m) y preparando streaming 3D...', 1);
       await new Promise((r) => requestAnimationFrame(r));
-      this.elevation = new ElevationService(elevData);
+      this.elevation = elevation;
       this.chunks = new ChunkManager(manifest, this.elevation);
       this.scene.add(this.chunks.root);
       this.google3D = new Google3DTilesLayer(manifest.origin);

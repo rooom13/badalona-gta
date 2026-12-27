@@ -1358,7 +1358,7 @@ export function createChunkICGCOrthophotoTexture(
   minLon: number,
   maxLon: number
 ): THREE.CanvasTexture {
-  const canvasSize = 1024;
+  const canvasSize = 2048;
   const canvas = document.createElement('canvas');
   canvas.width = canvasSize;
   canvas.height = canvasSize;
@@ -1371,7 +1371,7 @@ export function createChunkICGCOrthophotoTexture(
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.anisotropy = 16;
 
-  const zoom = 17;
+  const zoom = 18;
   const txMinF = lonToTileX(minLon, zoom);
   const txMaxF = lonToTileX(maxLon, zoom);
   const tyMinF = latToTileY(maxLat, zoom);
@@ -1405,4 +1405,71 @@ export function createChunkICGCOrthophotoTexture(
   }
 
   return texture;
+}
+
+let cachedTerrainDetailBump: THREE.CanvasTexture | null = null;
+
+/**
+ * Shared seamless 256x256 procedural micro-detail bump map (soil, gravel, rock & Mediterranean scrub grain)
+ * tiled across every terrain chunk independently of the 1km orthophoto UV so slopes look tactile up close.
+ */
+export function getTerrainDetailBumpTexture(): THREE.CanvasTexture {
+  if (cachedTerrainDetailBump) return cachedTerrainDetailBump;
+
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const imgData = ctx.createImageData(size, size);
+  const data = imgData.data;
+
+  // Deterministic tileable hash value noise (3 octaves)
+  const hash2 = (ix: number, iy: number, period: number, seed: number) => {
+    const x = ((ix % period) + period) % period;
+    const y = ((iy % period) + period) % period;
+    let n = (x * 374761393 + y * 668265263 + seed * 1442695041) | 0;
+    n = (n ^ (n >>> 13)) * 1274126177;
+    return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
+  };
+  const smoothNoise = (u: number, v: number, freq: number, seed: number) => {
+    const fx = u * freq;
+    const fy = v * freq;
+    const ix = Math.floor(fx);
+    const iy = Math.floor(fy);
+    const tx = fx - ix;
+    const ty = fy - iy;
+    const sx = tx * tx * (3 - 2 * tx);
+    const sy = ty * ty * (3 - 2 * ty);
+    const a = hash2(ix, iy, freq, seed);
+    const b = hash2(ix + 1, iy, freq, seed);
+    const c = hash2(ix, iy + 1, freq, seed);
+    const d = hash2(ix + 1, iy + 1, freq, seed);
+    return (a * (1 - sx) + b * sx) * (1 - sy) + (c * (1 - sx) + d * sx) * sy;
+  };
+
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const n1 = smoothNoise(u, v, 8, 11);
+      const n2 = smoothNoise(u, v, 24, 37);
+      const n3 = smoothNoise(u, v, 64, 91);
+      const val = Math.round(Math.min(255, Math.max(0, (n1 * 0.5 + n2 * 0.32 + n3 * 0.18) * 255)));
+      const o = (y * size + x) * 4;
+      data[o] = val;
+      data[o + 1] = val;
+      data[o + 2] = val;
+      data[o + 3] = 255;
+    }
+  }
+  ctx.putImageData(imgData, 0, 0);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(95, 95);
+  tex.anisotropy = 8;
+  cachedTerrainDetailBump = tex;
+  return tex;
 }

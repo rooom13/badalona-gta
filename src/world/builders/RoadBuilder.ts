@@ -3,7 +3,7 @@ import type { OSMRoad, WorldChunkData } from '../../types';
 import { ElevationService } from '../ElevationService';
 import { SpatialGrid } from '../SpatialGrid';
 import type { SharedCityMaterials } from '../SharedMaterials';
-import { createChunkICGCOrthophotoTexture } from '../Textures';
+import { createChunkICGCOrthophotoTexture, getTerrainDetailBumpTexture } from '../Textures';
 import {
   addBoxToBuf,
   bufToGeo,
@@ -71,8 +71,8 @@ export function buildChunkTerrain(
     }
   }
 
-  // High-resolution 96x96 (~10.4m vertex spacing) terrain patch to capture sharp ravines, hills & Besòs banks!
-  const segs = 96;
+  // Ultra-high-precision 224x224 (~4.46m vertex spacing) terrain patch matching our 4.8m ICGC LiDAR heightmap!
+  const segs = 224;
   const geo = new THREE.PlaneGeometry(chunkSize, chunkSize, segs, segs);
   geo.rotateX(-Math.PI / 2);
 
@@ -122,7 +122,9 @@ export function buildChunkTerrain(
 
   const mat = new THREE.MeshStandardMaterial({
     map: orthoTex,
-    roughness: 0.92,
+    bumpMap: getTerrainDetailBumpTexture(),
+    bumpScale: 0.38,
+    roughness: 0.93,
     metalness: 0.02,
   });
   const terrainMesh = new THREE.Mesh(geo, mat);

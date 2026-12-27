@@ -681,12 +681,14 @@ export class Vehicle {
       this.brakeRamp = 0;
     }
 
-    // Real ICGC 2m LiDAR hill slope gravity (only pulls along slope while grounded)
+    // True Earth gravity along ICGC 2m LiDAR hill slope: a_slope = -g * sin(theta)
     const hAhead = elevation.getHeight(this.position.x + fx * 2.4, this.position.z + fz * 2.4);
     const hBehind = elevation.getHeight(this.position.x - fx * 2.4, this.position.z - fz * 2.4);
-    const slope = (hAhead - hBehind) / 4.8;
+    const dh = hAhead - hBehind;
+    const slope = dh / 4.8;
+    const sinSlope = dh / Math.hypot(4.8, dh);
     if (!this.airborne) {
-      longAccel -= slope * 18.5;
+      longAccel -= 9.81 * sinSlope;
     }
 
     // Handbrake (Space) rear brake drag + drift initiation (on Moto, Space+W pulls a Wheelie instead!)
@@ -746,12 +748,18 @@ export class Vehicle {
     let newForward = preVelX * nfx + preVelZ * nfz;
     let newLateral = preVelX * nrx + preVelZ * nrz;
 
-    // High lateral tire grip on asphalt (still drops sharply with Space handbrake for clean drifts!)
+    // Velocity-dependent aerodynamic downforce keeps supercars & superbikes planted at 180-400 km/h
+    const aeroDownforceG = Math.min(
+      5.2,
+      newForward * newForward * (this.isMoto ? 0.00045 : this.sportMode ? 0.00088 : 0.00044)
+    );
+
+    // High lateral tire grip on asphalt enhanced by aerodynamic downforce (still drops sharply with Space handbrake!)
     const latGrip = this.airborne
       ? 0.2
       : effHandbrake
         ? 1.55
-        : this.baseGrip * (1.0 - speedRatio * 0.12);
+        : this.baseGrip * (1.0 - speedRatio * 0.12) * (1.0 + aeroDownforceG / 14.0);
     newLateral *= Math.exp(-latGrip * clampedDt);
 
     if (!this.airborne && effHandbrake && Math.abs(newForward) > 6 && Math.abs(input.steer) > 0.1) {
@@ -894,11 +902,11 @@ export class Vehicle {
     const groundRiseVel = clampedDt > 1e-4 ? (targetY - this.prevGroundY) / clampedDt : 0;
     this.prevGroundY = targetY;
 
-    // Real gravity acceleration (heavy, authentic 16.5 m/s² feels weighty & punchy!)
-    const GRAVITY = 16.5;
+    // True Earth gravity (9.81 m/s²) for parabolic free-fall + aerodynamic downforce when cresting hills
+    const GRAVITY = 9.81;
 
     if (this.airborne) {
-      // Pure parabolic free-fall under real gravity
+      // Pure parabolic free-fall under true 1g Earth gravity
       this.heaveVel -= GRAVITY * clampedDt;
       this.position.y += this.heaveVel * clampedDt;
 
@@ -908,22 +916,23 @@ export class Vehicle {
         this.position.y = targetY;
         this.airborne = false;
 
-        // Realistic landing shock compression & nose-dive thump!
-        if (impactSpeed > 1.8) {
-          this.heaveOffset = -Math.min(0.24, impactSpeed * 0.028);
-          this.pitchVel -= Math.min(1.4, impactSpeed * 0.12);
-          this.heaveVel = Math.min(2.2, impactSpeed * 0.18); // slight shock rebound
+        // Realistic landing suspension compression & damped shock rebound
+        if (impactSpeed > 1.4) {
+          this.heaveOffset = -Math.min(0.26, impactSpeed * 0.036);
+          this.pitchVel -= Math.min(1.4, impactSpeed * 0.14);
+          this.heaveVel = Math.min(1.8, impactSpeed * 0.16);
         } else {
           this.heaveVel = 0;
         }
       }
     } else {
-      // Grounded: check if fast speed over a steep hill crest / sudden drop launches the car into the air!
-      const predictedY = this.position.y + this.heaveVel * clampedDt - 0.5 * GRAVITY * clampedDt * clampedDt;
+      // Grounded: check if speed over a steep hill crest overcomes gravity + aero downforce
+      const holdG = GRAVITY + aeroDownforceG;
+      const predictedY = this.position.y + this.heaveVel * clampedDt - 0.5 * holdG * clampedDt * clampedDt;
       const clearance = predictedY - targetY;
 
-      if (clearance > 0.08 && (this.heaveVel > 0.6 || Math.abs(this.speed) > 16)) {
-        // LAUNCH! Car leaves the ground preserving its real upward ramp velocity!
+      if (clearance > 0.09 && (this.heaveVel > 0.6 || Math.abs(this.speed) > 16)) {
+        // LAUNCH! Vehicle leaves the ground preserving its real upward ramp velocity!
         this.airborne = true;
         this.heaveVel -= GRAVITY * clampedDt;
         this.position.y += this.heaveVel * clampedDt;

@@ -523,7 +523,7 @@ export class ParticleSystem {
         s.mesh.visible = false;
         continue;
       }
-      s.vy -= 18.0 * dt;
+      s.vy -= 9.81 * dt;
       s.mesh.position.x += s.vx * dt;
       s.mesh.position.y += s.vy * dt;
       s.mesh.position.z += s.vz * dt;
@@ -553,7 +553,7 @@ export class ParticleSystem {
         sh.mesh.visible = false;
         continue;
       }
-      sh.vy -= 19.5 * dt;
+      sh.vy -= 9.81 * dt;
       sh.mesh.position.x += sh.vx * dt;
       sh.mesh.position.y += sh.vy * dt;
       sh.mesh.position.z += sh.vz * dt;
@@ -624,7 +624,7 @@ export class ParticleSystem {
         w.mesh.visible = false;
         continue;
       }
-      w.vy -= 20.0 * dt;
+      w.vy -= 9.81 * dt;
       w.mesh.position.x += w.vx * dt;
       w.mesh.position.y += w.vy * dt;
       w.mesh.position.z += w.vz * dt;
@@ -662,7 +662,7 @@ export class ParticleSystem {
         d.mesh.visible = false;
         continue;
       }
-      d.vy -= 21.0 * dt;
+      d.vy -= 9.81 * dt;
       d.mesh.position.x += d.vx * dt;
       d.mesh.position.y += d.vy * dt;
       d.mesh.position.z += d.vz * dt;
