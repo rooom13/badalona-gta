@@ -475,7 +475,9 @@ export class SoundEngine {
     speedKmh = 0,
     scrapeIntensity = 0,
     driftIntensity = 0,
-    isMoto = false
+    isMoto = false,
+    stalled = false,
+    luggingIntensity = 0
   ) {
     if (
       !this.initialized ||
@@ -502,13 +504,15 @@ export class SoundEngine {
       return;
     }
     const now = this.ctx.currentTime;
-    if (!inVehicle) {
-      this.engineGain.gain.setTargetAtTime(0, now, 0.08);
-      if (this.motoMasterGain) this.motoMasterGain.gain.setTargetAtTime(0, now, 0.08);
-      this.screechGain.gain.setTargetAtTime(0, now, 0.06);
-      this.screechToneGain.gain.setTargetAtTime(0, now, 0.06);
-      this.scrapeGain.gain.setTargetAtTime(0, now, 0.04);
-      this.scrapeOscGain.gain.setTargetAtTime(0, now, 0.04);
+    if (!inVehicle || stalled) {
+      this.engineGain.gain.setTargetAtTime(0, now, stalled ? 0.045 : 0.08);
+      if (this.motoMasterGain) this.motoMasterGain.gain.setTargetAtTime(0, now, stalled ? 0.045 : 0.08);
+      if (!inVehicle) {
+        this.screechGain.gain.setTargetAtTime(0, now, 0.06);
+        this.screechToneGain.gain.setTargetAtTime(0, now, 0.06);
+        this.scrapeGain.gain.setTargetAtTime(0, now, 0.04);
+        this.scrapeOscGain.gain.setTargetAtTime(0, now, 0.04);
+      }
       this.rocketNoiseGain.gain.setTargetAtTime(0, now, 0.08);
       this.rocketRumbleGain.gain.setTargetAtTime(0, now, 0.08);
       this.rocketSubGain.gain.setTargetAtTime(0, now, 0.08);
@@ -586,11 +590,22 @@ export class SoundEngine {
       this.motoMasterGain.gain.setTargetAtTime(targetOut, now, atLimiter ? 0.006 : 0.035);
     } else {
       if (this.motoMasterGain) this.motoMasterGain.gain.setTargetAtTime(0, now, 0.04);
-      const baseFreq = 46 + rpm * 138;
+      // When lugging in too high a gear, engine chugs/sputters unevenly at low RPM ("traqueteo mecánico")
+      const lugChop =
+        luggingIntensity > 0.05 ? 0.52 + 0.48 * Math.sin(now * 44) : 1.0;
+      const baseFreq = Math.max(24, (46 + rpm * 138) * (1 - luggingIntensity * 0.32));
       this.engineOsc1.frequency.setTargetAtTime(baseFreq, now, 0.035);
       this.engineOsc2.frequency.setTargetAtTime(baseFreq * 1.98, now, 0.035);
-      this.engineFilter.frequency.setTargetAtTime(210 + rpm * 950 + throttle * 350, now, 0.045);
-      this.engineGain.gain.setTargetAtTime(0.11 + throttle * 0.09 + rpm * 0.05, now, 0.045);
+      this.engineFilter.frequency.setTargetAtTime(
+        (210 + rpm * 950 + throttle * 350) * (1 - luggingIntensity * 0.35),
+        now,
+        0.045
+      );
+      this.engineGain.gain.setTargetAtTime(
+        (0.11 + throttle * 0.09 + rpm * 0.05) * lugChop,
+        now,
+        0.025
+      );
     }
 
     // Audible, realistic rubber tire screech modulated by slip intensity & speed!
@@ -1116,6 +1131,121 @@ export class SoundEngine {
     gain.connect(this.masterGain);
     osc.start(now);
     osc.stop(now + 0.36);
+  }
+
+  /**
+   * Mechanical engine stall clunk, transmission judder & dying sputter ("motor calado").
+   */
+  public playEngineStall() {
+    this.unlock();
+    if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const sr = this.ctx.sampleRate;
+
+    // 1. Heavy drivetrain/gearbox mechanical clunk ("CLONK!")
+    const clunk = this.ctx.createOscillator();
+    clunk.type = 'triangle';
+    clunk.frequency.setValueAtTime(145, now);
+    clunk.frequency.exponentialRampToValueAtTime(28, now + 0.16);
+    const cg = this.ctx.createGain();
+    cg.gain.setValueAtTime(0.68, now);
+    cg.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    clunk.connect(cg);
+    cg.connect(this.masterGain);
+    clunk.start(now);
+    clunk.stop(now + 0.19);
+
+    // 2. Stuttered cylinder knock-cough-die ("tuf-tuf...")
+    for (const [delay, freq, amp] of [
+      [0.0, 68, 0.28],
+      [0.075, 52, 0.22],
+      [0.15, 38, 0.14],
+    ] as [number, number, number][]) {
+      const t0 = now + delay;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(freq, t0);
+      osc.frequency.exponentialRampToValueAtTime(22, t0 + 0.065);
+      const lp = this.ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 280;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(amp, t0);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.07);
+      osc.connect(lp);
+      lp.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + 0.075);
+    }
+
+    // 3. Metallic clutch-spring rattle
+    const len = Math.floor(sr * 0.14);
+    const buf = this.ctx.createBuffer(1, len, sr);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      d[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.25));
+    }
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 1180;
+    bp.Q.value = 3.2;
+    const ng = this.ctx.createGain();
+    ng.gain.setValueAtTime(0.32, now);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+    src.connect(bp);
+    bp.connect(ng);
+    ng.connect(this.masterGain);
+    src.start(now);
+  }
+
+  /**
+   * Electric starter motor crank + engine catch ("ñi-ñi-ñi-BRUM") when restarting after a stall.
+   */
+  public playEngineStart(isMoto = false) {
+    this.unlock();
+    if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+
+    for (let i = 0; i < 3; i++) {
+      const t0 = now + i * 0.095;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(isMoto ? 340 : 210, t0);
+      osc.frequency.linearRampToValueAtTime(isMoto ? 420 : 255, t0 + 0.075);
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = isMoto ? 820 : 520;
+      bp.Q.value = 2.0;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.16, t0);
+      g.gain.exponentialRampToValueAtTime(0.01, t0 + 0.085);
+      osc.connect(bp);
+      bp.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + 0.09);
+    }
+
+    // Combustion catch flare
+    const catchT = now + 0.27;
+    const catchOsc = this.ctx.createOscillator();
+    catchOsc.type = 'sawtooth';
+    catchOsc.frequency.setValueAtTime(isMoto ? 140 : 95, catchT);
+    catchOsc.frequency.exponentialRampToValueAtTime(isMoto ? 80 : 52, catchT + 0.22);
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = isMoto ? 900 : 480;
+    const cg = this.ctx.createGain();
+    cg.gain.setValueAtTime(0.28, catchT);
+    cg.gain.exponentialRampToValueAtTime(0.001, catchT + 0.24);
+    catchOsc.connect(lp);
+    lp.connect(cg);
+    cg.connect(this.masterGain);
+    catchOsc.start(catchT);
+    catchOsc.stop(catchT + 0.25);
   }
 
   public playHorn(isMoto = false) {

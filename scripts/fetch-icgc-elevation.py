@@ -16,10 +16,10 @@ from PIL import Image
 ORIGIN_LAT = 41.44425
 ORIGIN_LON = 2.23350
 BBOX = {
-    "south": 41.4139,
-    "west": 2.1873,
-    "north": 41.4746,
-    "east": 2.2797,
+    "south": 41.3720,
+    "west": 2.1500,
+    "north": 41.4820,
+    "east": 2.2920,
 }
 
 PAD_LAT = 0.003

@@ -15,10 +15,10 @@ import path from 'node:path';
 
 const ORIGIN = { lat: 41.44425, lon: 2.23350 };
 const BBOX = {
-  south: 41.4139,
-  west: 2.1873,
-  north: 41.4746,
-  east: 2.2797,
+  south: 41.3720,
+  west: 2.1500,
+  north: 41.4820,
+  east: 2.2920,
 };
 const CHUNK_SIZE = 1000;
 
@@ -273,9 +273,9 @@ function makeEmptyChunk(cx, cz) {
 }
 
 async function main() {
-  // Fetch full 52.1 km² bbox in a 3x2 grid (6 tiles) to stay well within Overpass limits
-  const rows = 2;
-  const cols = 3;
+  // Fetch full ~145 km² bbox in a 4x4 grid (16 tiles) to stay well within Overpass limits
+  const rows = 4;
+  const cols = 4;
   const dLat = (BBOX.north - BBOX.south) / rows;
   const dLon = (BBOX.east - BBOX.west) / cols;
 
@@ -283,7 +283,7 @@ async function main() {
   const ways = new Map();
   const relations = new Map();
 
-  console.log('Downloading full 52.1 km² Badalona / Santa Coloma / Sant Adrià / Montgat OSM data in 6 tiles...');
+  console.log('Downloading full Barcelona / Badalona / Santa Coloma / Sant Adrià / Montgat OSM data in 16 tiles...');
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
       const s = BBOX.south + r * dLat;

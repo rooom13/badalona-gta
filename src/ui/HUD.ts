@@ -34,6 +34,17 @@ interface NeighborhoodData {
   points: { n: string; x: number; z: number; p: string }[];
 }
 
+interface MinimapRoad {
+  t: string;
+  br?: number;
+  tu?: number;
+  p: number[];
+}
+
+interface MinimapRoadsData {
+  roads: MinimapRoad[];
+}
+
 export class HUD {
   private hudEl = document.getElementById('hud')!;
   private streetEl = document.getElementById('hud-street')!;
@@ -67,9 +78,17 @@ export class HUD {
   private interactKeyEl = document.querySelector('#interact-prompt .key-cap') as HTMLElement;
   private interactTextEl = document.getElementById('interact-text')!;
 
+  private minimapContainer = document.getElementById('minimap-container')!;
   private minimapCanvas = document.getElementById('minimap-canvas') as HTMLCanvasElement;
   private minimapCtx = this.minimapCanvas.getContext('2d')!;
   private northEl = document.getElementById('minimap-north')!;
+  private minimapLabelEl = document.getElementById('minimap-label')!;
+  private mapExpandedControls = document.getElementById('map-expanded-controls')!;
+  private btnMapExpand = document.getElementById('btn-map-expand')!;
+  private btnMapZoomIn = document.getElementById('btn-map-zoom-in')!;
+  private btnMapZoomOut = document.getElementById('btn-map-zoom-out')!;
+  private btnMapCenter = document.getElementById('btn-map-center')!;
+  private btnMapClose = document.getElementById('btn-map-close')!;
 
   private btnTime = document.getElementById('btn-time')!;
   private btnLights = document.getElementById('btn-lights')!;
@@ -80,13 +99,24 @@ export class HUD {
   private mapMinX = -4000;
   private mapMinZ = -3600;
   private mapSpan = 8000;
-  private mapPx = 1024;
+  private mapPx = 2048;
+  private minimapRoadsBaked = false;
 
   private elevation!: ElevationService;
   private neighborhoods: NeighborhoodData | null = null;
   private streetTimer = 0;
   private minimapWide = false;
   private smoothPxPerM = 0.68;
+  private minimapExpanded = false;
+  private mapPanX = 0;
+  private mapPanZ = 0;
+  private mapExpandedPxPerM = 0.12;
+  private lastPlayerX = 0;
+  private lastPlayerZ = 0;
+  private mapDragging = false;
+  private mapDragMoved = false;
+  private mapLastPointerX = 0;
+  private mapLastPointerY = 0;
 
   private static readonly MAP_LANDMARKS: { x: number; z: number; tag: string; color: string }[] = [
     { x: 1083, z: -439, tag: 'L2', color: '#a855f7' }, // Metro Pompeu Fabra
@@ -98,6 +128,10 @@ export class HUD {
     { x: 20, z: 1840, tag: '3X', color: '#ef4444' }, // Les Tres Xemeneies
     { x: -2107, z: -826, tag: 'SCG', color: '#22c55e' }, // Santa Coloma
     { x: 3222, z: -2085, tag: 'MGT', color: '#eab308' }, // Montgat
+    { x: -910, z: 3701, tag: 'Fòrum', color: '#06b6d4' }, // Parc del Fòrum
+    { x: -3872, z: 4547, tag: 'Glòries', color: '#a855f7' }, // Plaça de les Glòries
+    { x: -4932, z: 4525, tag: 'Sagrada', color: '#f43f5e' }, // Sagrada Família
+    { x: -3596, z: 7074, tag: 'BCNeta', color: '#38bdf8' }, // Barceloneta
   ];
 
   constructor() {
@@ -109,8 +143,118 @@ export class HUD {
     this.minimapCanvas.style.cursor = 'pointer';
     this.minimapCanvas.title = 'Clic para cambiar zoom del minimapa';
     this.minimapCanvas.addEventListener('click', () => {
-      this.minimapWide = !this.minimapWide;
+      if (this.mapDragMoved) {
+        this.mapDragMoved = false;
+        return;
+      }
+      if (!this.minimapExpanded) {
+        this.minimapWide = !this.minimapWide;
+      }
     });
+
+    this.btnMapExpand.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.toggleMinimapExpanded();
+    });
+    this.btnMapClose.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.toggleMinimapExpanded(false);
+    });
+    this.btnMapZoomIn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.mapExpandedPxPerM = Math.min(1.15, this.mapExpandedPxPerM * 1.4);
+    });
+    this.btnMapZoomOut.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.mapExpandedPxPerM = Math.max(0.045, this.mapExpandedPxPerM / 1.4);
+    });
+    this.btnMapCenter.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.mapPanX = this.lastPlayerX;
+      this.mapPanZ = this.lastPlayerZ;
+    });
+
+    this.minimapCanvas.addEventListener('pointerdown', (e) => {
+      if (!this.minimapExpanded) return;
+      this.mapDragging = true;
+      this.mapDragMoved = false;
+      this.mapLastPointerX = e.clientX;
+      this.mapLastPointerY = e.clientY;
+      this.minimapCanvas.setPointerCapture(e.pointerId);
+    });
+    this.minimapCanvas.addEventListener('pointermove', (e) => {
+      if (!this.minimapExpanded || !this.mapDragging) return;
+      const dx = e.clientX - this.mapLastPointerX;
+      const dy = e.clientY - this.mapLastPointerY;
+      if (Math.abs(dx) > 2 || Math.abs(dy) > 2) this.mapDragMoved = true;
+      this.mapLastPointerX = e.clientX;
+      this.mapLastPointerY = e.clientY;
+      const rect = this.minimapCanvas.getBoundingClientRect();
+      const canvasScale = this.minimapCanvas.width / Math.max(1, rect.width);
+      this.mapPanX = Math.max(
+        this.mapMinX,
+        Math.min(this.mapMinX + this.mapSpan, this.mapPanX - (dx * canvasScale) / this.mapExpandedPxPerM)
+      );
+      this.mapPanZ = Math.max(
+        this.mapMinZ,
+        Math.min(this.mapMinZ + this.mapSpan, this.mapPanZ - (dy * canvasScale) / this.mapExpandedPxPerM)
+      );
+    });
+    const endMapDrag = () => {
+      this.mapDragging = false;
+    };
+    this.minimapCanvas.addEventListener('pointerup', endMapDrag);
+    this.minimapCanvas.addEventListener('pointercancel', endMapDrag);
+
+    this.minimapCanvas.addEventListener(
+      'wheel',
+      (e) => {
+        if (!this.minimapExpanded) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+        this.mapExpandedPxPerM = Math.max(0.045, Math.min(1.15, this.mapExpandedPxPerM * factor));
+      },
+      { passive: false }
+    );
+
+    this.minimapContainer.addEventListener('click', (e) => {
+      if (this.minimapExpanded && e.target === this.minimapContainer) {
+        this.toggleMinimapExpanded(false);
+      }
+    });
+
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        this.toggleMinimapExpanded();
+      } else if (e.key === 'Escape' && this.minimapExpanded) {
+        this.toggleMinimapExpanded(false);
+      }
+    });
+  }
+
+  private toggleMinimapExpanded(force?: boolean) {
+    this.minimapExpanded = force !== undefined ? force : !this.minimapExpanded;
+    this.minimapContainer.classList.toggle('expanded', this.minimapExpanded);
+    this.mapExpandedControls.classList.toggle('hidden', !this.minimapExpanded);
+    this.mapExpandedControls.style.display = this.minimapExpanded ? 'flex' : 'none';
+    const size = this.minimapExpanded ? 720 : 210;
+    this.minimapCanvas.width = size;
+    this.minimapCanvas.height = size;
+    if (this.minimapExpanded) {
+      this.mapPanX = this.lastPlayerX;
+      this.mapPanZ = this.lastPlayerZ;
+      this.minimapLabelEl.textContent = 'BADALONA · ARRASTRA / RUEDA';
+      this.btnMapExpand.textContent = '✕';
+      this.btnMapExpand.title = 'Cerrar mapa (Tab / Esc)';
+      this.minimapCanvas.title = 'Arrastra para mover y usa la rueda para zoom';
+    } else {
+      this.minimapLabelEl.textContent = 'BADALONA · 1:1';
+      this.btnMapExpand.textContent = '⤢';
+      this.btnMapExpand.title = 'Expandir mapa completo (Tab)';
+      this.minimapCanvas.title = 'Clic para cambiar zoom del minimapa';
+    }
   }
 
   /**
@@ -170,6 +314,16 @@ export class HUD {
       .then((r) => (r.ok ? r.json() : null))
       .then((data: NeighborhoodData | null) => {
         if (data) this.neighborhoods = data;
+      })
+      .catch(() => {});
+
+    fetch(`${import.meta.env.BASE_URL}data/minimap-roads.json`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: MinimapRoadsData | null) => {
+        if (data?.roads?.length) {
+          this.bakeAllMinimapRoads(data.roads);
+          this.minimapRoadsBaked = true;
+        }
       })
       .catch(() => {});
   }
@@ -253,6 +407,71 @@ export class HUD {
     }
   }
 
+  /**
+   * Paints the full pre-baked metropolitan road network onto this.mapBuffer
+   * using the same 4-tier GTA styling as drawMinimap().
+   */
+  private bakeAllMinimapRoads(roads: MinimapRoad[]) {
+    const ctx = this.mapBuffer.getContext('2d')!;
+    const scale = this.mapPx / this.mapSpan;
+    const minX = this.mapMinX;
+    const minZ = this.mapMinZ;
+
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    const drawBakedLayer = (
+      filter: (t: string) => boolean,
+      stroke: string,
+      widthPx: number,
+      casingStroke: string
+    ) => {
+      ctx.beginPath();
+      for (let i = 0; i < roads.length; i++) {
+        const r = roads[i];
+        if (!filter(r.t) || r.p.length < 4) continue;
+        ctx.moveTo((r.p[0] - minX) * scale, (r.p[1] - minZ) * scale);
+        for (let j = 2; j < r.p.length; j += 2) {
+          ctx.lineTo((r.p[j] - minX) * scale, (r.p[j + 1] - minZ) * scale);
+        }
+      }
+      ctx.strokeStyle = casingStroke;
+      ctx.lineWidth = widthPx + 1.0;
+      ctx.stroke();
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = widthPx;
+      ctx.stroke();
+    };
+
+    drawBakedLayer(
+      (t) => t === 'residential' || t === 'unclassified' || t === 'living_street' || t === 'service',
+      '#7b8ca3',
+      1.2,
+      'rgba(10, 18, 30, 0.7)'
+    );
+    drawBakedLayer(
+      (t) => t === 'tertiary' || t === 'secondary',
+      '#cbd5e1',
+      1.7,
+      'rgba(10, 18, 30, 0.85)'
+    );
+    drawBakedLayer(
+      (t) => t === 'primary',
+      '#f8fafc',
+      2.1,
+      '#0f172a'
+    );
+    drawBakedLayer(
+      (t) => t === 'motorway' || t === 'trunk' || t === 'motorway_link',
+      '#f59e0b',
+      2.4,
+      '#451a03'
+    );
+
+    ctx.restore();
+  }
+
   public setTimeLabel(mode: TimeOfDay) {
     this.btnTime.textContent =
       mode === 'day' ? '☀️ Día' : mode === 'sunset' ? '🌅 Tarde' : '🌙 Noche';
@@ -321,13 +540,15 @@ export class HUD {
       this.footHudEl.classList.add('hidden');
       this.droneHudEl.classList.add('hidden');
       const vIcon = v.isMoto ? '🏍️' : v.sportMode ? '🏎️' : '🚗';
-      this.modeEl.textContent = v.turboActive
-        ? `🔥 TURBO NITRO · ${v.name}`
-        : v.wheelieActive
-          ? `🔥 CABALLITO · ${v.name}`
-          : v.sportMode
-            ? `${vIcon} SPORT · ${v.name}`
-            : `${vIcon} NORMAL · ${v.name}`;
+      this.modeEl.textContent = v.stalled
+        ? `⚠️ MOTOR CALADO · ${v.name}`
+        : v.turboActive
+          ? `🔥 TURBO NITRO · ${v.name}`
+          : v.wheelieActive
+            ? `🔥 CABALLITO · ${v.name}`
+            : v.sportMode
+              ? `${vIcon} SPORT · ${v.name}`
+              : `${vIcon} NORMAL · ${v.name}`;
       this.driveModeBtnEl.textContent = v.sportMode ? 'SPORT' : 'NORMAL';
       this.driveModeBtnEl.classList.toggle('sport', v.sportMode);
       this.vehicleHintEl.textContent = v.isMoto
@@ -384,6 +605,10 @@ export class HUD {
         this.interactEl.classList.remove('hidden');
         this.interactKeyEl.textContent = 'R';
         this.interactTextEl.textContent = v.isMoto ? 'Levantar moto' : 'Enderezar coche';
+      } else if (v.stalled) {
+        this.interactEl.classList.remove('hidden');
+        this.interactKeyEl.textContent = 'Q';
+        this.interactTextEl.textContent = 'Motor calado · Baja a 1ª o pulsa [G] Auto';
       } else {
         this.interactEl.classList.add('hidden');
       }
@@ -491,17 +716,23 @@ export class HUD {
   }
 
   private drawMinimap(state: HUDUpdateState) {
+    this.lastPlayerX = state.x;
+    this.lastPlayerZ = state.z;
+
     const ctx = this.minimapCtx;
     const w = this.minimapCanvas.width;
     const h = this.minimapCanvas.height;
     const halfW = w * 0.5;
     const halfH = h * 0.5;
 
-    // Speed-adaptive GPS zoom (close & detailed in city streets, wider lookahead at 200+ km/h!)
+    // Speed-adaptive GPS zoom in compact mode, or free pan/zoom in expanded mode
     const speedKmh = state.inVehicle && state.activeVehicle ? Math.abs(state.activeVehicle.speed) * 3.6 : 0;
     const basePxPerM = this.minimapWide ? 0.28 : 0.72 - Math.min(0.34, (speedKmh / 240) * 0.34);
     this.smoothPxPerM += (basePxPerM - this.smoothPxPerM) * 0.12;
-    const pxPerM = this.smoothPxPerM;
+    const pxPerM = this.minimapExpanded ? this.mapExpandedPxPerM : this.smoothPxPerM;
+    const centerX = this.minimapExpanded ? this.mapPanX : state.x;
+    const centerZ = this.minimapExpanded ? this.mapPanZ : state.z;
+    const rotAngle = this.minimapExpanded ? 0 : state.heading;
     const viewRadius = (Math.hypot(halfW, halfH) / pxPerM) + 45;
 
     ctx.clearRect(0, 0, w, h);
@@ -509,118 +740,121 @@ export class HUD {
     ctx.fillRect(0, 0, w, h);
 
     // 1. Pre-baked topographic & coastline background aligned cleanly to pxPerM
-    const [bufPx, bufPy] = this.worldToBuf(state.x, state.z);
+    const [bufPx, bufPy] = this.worldToBuf(centerX, centerZ);
     const bufScale = (this.mapSpan / this.mapPx) * pxPerM;
 
     ctx.save();
     ctx.translate(halfW, halfH);
-    ctx.rotate(state.heading);
+    ctx.rotate(rotAngle);
 
     ctx.save();
     ctx.scale(bufScale, bufScale);
     ctx.drawImage(this.mapBuffer, -bufPx, -bufPy);
     ctx.restore();
 
-    // 2. Crisp LIVE GTA-style vector street network (ALL streets in active chunks!)
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
+    // 2. Crisp LIVE GTA-style vector street network (skipped when pre-baked unless zoomed close)
+    if (!this.minimapRoadsBaked || pxPerM > 0.45) {
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
 
-    const drawRoadLayer = (
-      filter: (t: string) => boolean,
-      stroke: string,
-      widthPx: number,
-      casingStroke?: string
-    ) => {
-      ctx.beginPath();
-      for (let i = 0; i < state.activeRoads.length; i++) {
-        const r = state.activeRoads[i];
-        if (!filter(r.t) || r.p.length < 2) continue;
-        // Quick reject by first/last point distance
-        const p0 = r.p[0];
-        const pLast = r.p[r.p.length - 1];
-        if (
-          Math.abs(p0[0] - state.x) > viewRadius &&
-          Math.abs(pLast[0] - state.x) > viewRadius
-        ) {
-          continue;
+      const drawRoadLayer = (
+        filter: (t: string) => boolean,
+        stroke: string,
+        widthPx: number,
+        casingStroke?: string
+      ) => {
+        ctx.beginPath();
+        for (let i = 0; i < state.activeRoads.length; i++) {
+          const r = state.activeRoads[i];
+          if (!filter(r.t) || r.p.length < 2) continue;
+          // Quick reject by first/last point distance
+          const p0 = r.p[0];
+          const pLast = r.p[r.p.length - 1];
+          if (
+            Math.abs(p0[0] - centerX) > viewRadius &&
+            Math.abs(pLast[0] - centerX) > viewRadius
+          ) {
+            continue;
+          }
+          if (
+            Math.abs(p0[1] - centerZ) > viewRadius &&
+            Math.abs(pLast[1] - centerZ) > viewRadius
+          ) {
+            continue;
+          }
+          ctx.moveTo((p0[0] - centerX) * pxPerM, (p0[1] - centerZ) * pxPerM);
+          for (let j = 1; j < r.p.length; j++) {
+            ctx.lineTo((r.p[j][0] - centerX) * pxPerM, (r.p[j][1] - centerZ) * pxPerM);
+          }
         }
-        if (
-          Math.abs(p0[1] - state.z) > viewRadius &&
-          Math.abs(pLast[1] - state.z) > viewRadius
-        ) {
-          continue;
+        if (casingStroke) {
+          ctx.strokeStyle = casingStroke;
+          ctx.lineWidth = widthPx + 2.2;
+          ctx.stroke();
         }
-        ctx.moveTo((p0[0] - state.x) * pxPerM, (p0[1] - state.z) * pxPerM);
-        for (let j = 1; j < r.p.length; j++) {
-          ctx.lineTo((r.p[j][0] - state.x) * pxPerM, (r.p[j][1] - state.z) * pxPerM);
-        }
-      }
-      if (casingStroke) {
-        ctx.strokeStyle = casingStroke;
-        ctx.lineWidth = widthPx + 2.2;
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = widthPx;
         ctx.stroke();
-      }
-      ctx.strokeStyle = stroke;
-      ctx.lineWidth = widthPx;
-      ctx.stroke();
-    };
+      };
 
-    // Local residential / living / service streets (previously completely invisible!)
-    drawRoadLayer(
-      (t) => t === 'residential' || t === 'unclassified' || t === 'living_street' || t === 'service',
-      '#7b8ca3',
-      Math.max(2.0, 4.6 * pxPerM),
-      'rgba(10, 18, 30, 0.7)'
-    );
-    // Tertiary & Secondary avenues
-    drawRoadLayer(
-      (t) => t === 'tertiary' || t === 'secondary',
-      '#cbd5e1',
-      Math.max(2.8, 6.8 * pxPerM),
-      'rgba(10, 18, 30, 0.85)'
-    );
-    // Primary arteries
-    drawRoadLayer(
-      (t) => t === 'primary',
-      '#f8fafc',
-      Math.max(3.6, 8.2 * pxPerM),
-      '#0f172a'
-    );
-    // C-31 / B-20 Motorways & Trunks
-    drawRoadLayer(
-      (t) => t === 'motorway' || t === 'trunk' || t === 'motorway_link',
-      '#f59e0b',
-      Math.max(4.2, 9.5 * pxPerM),
-      '#451a03'
-    );
+      // Local residential / living / service streets (previously completely invisible!)
+      drawRoadLayer(
+        (t) => t === 'residential' || t === 'unclassified' || t === 'living_street' || t === 'service',
+        '#7b8ca3',
+        Math.max(2.0, 4.6 * pxPerM),
+        'rgba(10, 18, 30, 0.7)'
+      );
+      // Tertiary & Secondary avenues
+      drawRoadLayer(
+        (t) => t === 'tertiary' || t === 'secondary',
+        '#cbd5e1',
+        Math.max(2.8, 6.8 * pxPerM),
+        'rgba(10, 18, 30, 0.85)'
+      );
+      // Primary arteries
+      drawRoadLayer(
+        (t) => t === 'primary',
+        '#f8fafc',
+        Math.max(3.6, 8.2 * pxPerM),
+        '#0f172a'
+      );
+      // C-31 / B-20 Motorways & Trunks
+      drawRoadLayer(
+        (t) => t === 'motorway' || t === 'trunk' || t === 'motorway_link',
+        '#f59e0b',
+        Math.max(4.2, 9.5 * pxPerM),
+        '#451a03'
+      );
+    }
 
     // 3. Landmark GPS pins (R1, L2 Pompeu Fabra, Port, Pier, Olímpic, 3X...)
     for (const lm of HUD.MAP_LANDMARKS) {
-      const lx = (lm.x - state.x) * pxPerM;
-      const lz = (lm.z - state.z) * pxPerM;
-      if (Math.hypot(lx, lz) > halfW - 6) continue;
+      const lx = (lm.x - centerX) * pxPerM;
+      const lz = (lm.z - centerZ) * pxPerM;
+      if (!this.minimapExpanded && Math.hypot(lx, lz) > halfW - 6) continue;
+      if (this.minimapExpanded && (Math.abs(lx) > halfW - 10 || Math.abs(lz) > halfH - 10)) continue;
       ctx.save();
       ctx.translate(lx, lz);
-      ctx.rotate(-state.heading); // Keep landmark tags upright!
+      ctx.rotate(-rotAngle); // Keep landmark tags upright!
       ctx.fillStyle = lm.color;
       ctx.strokeStyle = '#0f172a';
       ctx.lineWidth = 1.5;
       ctx.beginPath();
-      ctx.arc(0, 0, 4.2, 0, Math.PI * 2);
+      ctx.arc(0, 0, this.minimapExpanded ? 5.2 : 4.2, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
-      ctx.font = '800 8.5px Inter, sans-serif';
+      ctx.font = this.minimapExpanded ? '800 11px Inter, sans-serif' : '800 8.5px Inter, sans-serif';
       ctx.fillStyle = '#ffffff';
       ctx.textAlign = 'center';
-      ctx.fillText(lm.tag, 0, -6.5);
+      ctx.fillText(lm.tag, 0, this.minimapExpanded ? -8 : -6.5);
       ctx.restore();
     }
 
     // 4. AI Traffic blips
     ctx.fillStyle = 'rgba(248, 250, 252, 0.82)';
     for (const tc of state.trafficPositions) {
-      const tx = (tc.x - state.x) * pxPerM;
-      const tz = (tc.z - state.z) * pxPerM;
+      const tx = (tc.x - centerX) * pxPerM;
+      const tz = (tc.z - centerZ) * pxPerM;
       if (Math.abs(tx) > halfW || Math.abs(tz) > halfH) continue;
       ctx.beginPath();
       ctx.arc(tx, tz, 2.0, 0, Math.PI * 2);
@@ -630,8 +864,8 @@ export class HUD {
     // 5. Player-drivable parked vehicles (Taxi yellow, SUV/Supercar cyan)
     for (const v of state.allVehicles) {
       if (state.inVehicle && v === state.activeVehicle) continue;
-      const vx = (v.position.x - state.x) * pxPerM;
-      const vz = (v.position.z - state.z) * pxPerM;
+      const vx = (v.position.x - centerX) * pxPerM;
+      const vz = (v.position.z - centerZ) * pxPerM;
       if (Math.abs(vx) > halfW || Math.abs(vz) > halfH) continue;
       ctx.fillStyle = v.preset === 'taxi' ? '#facc15' : '#38bdf8';
       ctx.strokeStyle = '#0f172a';
@@ -645,7 +879,12 @@ export class HUD {
 
     // 6. Subtle forward vision cone + Player GPS chevron
     ctx.save();
-    ctx.translate(halfW, halfH);
+    if (this.minimapExpanded) {
+      ctx.translate(halfW + (state.x - centerX) * pxPerM, halfH + (state.z - centerZ) * pxPerM);
+      ctx.rotate(-state.heading);
+    } else {
+      ctx.translate(halfW, halfH);
+    }
     const coneGrad = ctx.createRadialGradient(0, 0, 2, 0, -24, 34);
     coneGrad.addColorStop(0, 'rgba(245, 158, 11, 0.32)');
     coneGrad.addColorStop(1, 'rgba(245, 158, 11, 0)');
@@ -670,12 +909,14 @@ export class HUD {
     ctx.restore();
 
     // Subtle radar ring border & zoom hint
-    ctx.strokeStyle = 'rgba(255,255,255,0.12)';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.arc(halfW, halfH, 46, 0, Math.PI * 2);
-    ctx.stroke();
+    if (!this.minimapExpanded) {
+      ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(halfW, halfH, 46, 0, Math.PI * 2);
+      ctx.stroke();
+    }
 
-    this.northEl.style.transform = `rotate(${((state.heading * 180) / Math.PI).toFixed(0)}deg)`;
+    this.northEl.style.transform = `rotate(${((rotAngle * 180) / Math.PI).toFixed(0)}deg)`;
   }
 }

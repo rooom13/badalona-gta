@@ -68,8 +68,21 @@ export class ElevationService {
     return { lat, lon };
   }
 
+  private catmullRom(p0: number, p1: number, p2: number, p3: number, t: number): number {
+    const t2 = t * t;
+    const t3 = t2 * t;
+    return (
+      0.5 *
+      (2 * p1 +
+        (-p0 + p2) * t +
+        (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
+        (-p0 + 3 * p1 - 3 * p2 + p3) * t3)
+    );
+  }
+
   /**
-   * Bilinearly interpolates real NASA SRTM 30m elevation at world (x, z) in meters.
+   * Bicubic Catmull-Rom interpolation over real ICGC 2m LiDAR elevation at world (x, z) in meters.
+   * Produces C1-smooth hills and road grade transitions with zero bilinear grid-facet creases.
    */
   public getHeight(x: number, z: number): number {
     const { minX, maxX, minZ, maxZ } = this.data.boundsXZ;
@@ -81,23 +94,57 @@ export class ElevationService {
     const gx = u * (cols - 1);
     const gz = v * (rows - 1);
 
-    const x0 = Math.floor(gx);
-    const z0 = Math.floor(gz);
-    const x1 = Math.min(cols - 1, x0 + 1);
-    const z1 = Math.min(rows - 1, z0 + 1);
+    const x1 = Math.floor(gx);
+    const z1 = Math.floor(gz);
+    const x2 = Math.min(cols - 1, x1 + 1);
+    const z2 = Math.min(rows - 1, z1 + 1);
 
-    const tx = gx - x0;
-    const tz = gz - z0;
-
-    const h00 = this.smoothed[z0 * cols + x0];
-    const h10 = this.smoothed[z0 * cols + x1];
-    const h01 = this.smoothed[z1 * cols + x0];
     const h11 = this.smoothed[z1 * cols + x1];
+    const h21 = this.smoothed[z1 * cols + x2];
+    const h12 = this.smoothed[z2 * cols + x1];
+    const h22 = this.smoothed[z2 * cols + x2];
+    if (h11 <= 0 && h21 <= 0 && h12 <= 0 && h22 <= 0) return 0;
 
-    const hx0 = h00 * (1 - tx) + h10 * tx;
-    const hx1 = h01 * (1 - tx) + h11 * tx;
+    const x0 = Math.max(0, x1 - 1);
+    const x3 = Math.min(cols - 1, x2 + 1);
+    const z0 = Math.max(0, z1 - 1);
+    const z3 = Math.min(rows - 1, z2 + 1);
+
+    const tx = gx - x1;
+    const tz = gz - z1;
+
+    const row0 = this.catmullRom(
+      this.smoothed[z0 * cols + x0],
+      this.smoothed[z0 * cols + x1],
+      this.smoothed[z0 * cols + x2],
+      this.smoothed[z0 * cols + x3],
+      tx
+    );
+    const row1 = this.catmullRom(
+      this.smoothed[z1 * cols + x0],
+      h11,
+      h21,
+      this.smoothed[z1 * cols + x3],
+      tx
+    );
+    const row2 = this.catmullRom(
+      this.smoothed[z2 * cols + x0],
+      h12,
+      h22,
+      this.smoothed[z2 * cols + x3],
+      tx
+    );
+    const row3 = this.catmullRom(
+      this.smoothed[z3 * cols + x0],
+      this.smoothed[z3 * cols + x1],
+      this.smoothed[z3 * cols + x2],
+      this.smoothed[z3 * cols + x3],
+      tx
+    );
+
+    const val = Math.max(0, this.catmullRom(row0, row1, row2, row3, tz));
     // Full true-scale ICGC 2m LiDAR relief (slight 1.15x perceptual boost so urban slopes feel genuinely dramatic!)
-    return (hx0 * (1 - tz) + hx1 * tz) * 1.15;
+    return val * 1.15;
   }
 
   /**

@@ -28,6 +28,9 @@ class BadalonaGame {
   private loadingScreen = document.getElementById('loading-screen')!;
   private loadingStatus = document.getElementById('loading-status')!;
   private loadingBar = document.getElementById('loading-bar')!;
+  private loadingPct = document.getElementById('loading-pct');
+  private loadingStepEls = Array.from(document.querySelectorAll('#loading-steps li')) as HTMLElement[];
+  private loadingTipEl = document.getElementById('loading-tip');
 
   private renderer: THREE.WebGLRenderer;
   private scene = new THREE.Scene();
@@ -168,25 +171,54 @@ class BadalonaGame {
     this.scene.add(this.sunLight.target);
   }
 
-  private updateProgress(pct: number, text: string) {
+  private updateProgress(pct: number, text: string, activeStep = 0) {
     this.loadingBar.style.width = `${pct}%`;
     this.loadingStatus.textContent = text;
+    if (this.loadingPct) this.loadingPct.textContent = `${Math.round(pct)}%`;
+    for (let i = 0; i < this.loadingStepEls.length; i++) {
+      const el = this.loadingStepEls[i];
+      const icon = el.querySelector('.step-icon');
+      const isDone = pct >= 100 || i < activeStep;
+      const isActive = pct < 100 && i === activeStep;
+      el.classList.toggle('done', isDone);
+      el.classList.toggle('active', isActive);
+      if (icon) icon.textContent = isDone ? '✅' : isActive ? '⚡' : '⏳';
+    }
   }
 
   private async bootstrap() {
+    const tips = [
+      '💡 Pulsa <b>Tab</b> o <b>⤢</b> en el minimapa para explorar de Sagrada Família a Montgat.',
+      '🏍️ La moto deportiva alcanza <b>400 km/h</b> en 6ª marcha y hace caballitos con <b>Shift + W</b>.',
+      '🔥 Activa el modo <b>Sport [X]</b> para desbloquear el Turbo Nitro pulsando doble <b>W</b>.',
+      '🚁 Pulsa <b>[V]</b> en cualquier momento para despegar con el dron libre sobre la costa.',
+      '🌅 Usa el arco horario arriba a la derecha para ver el amanecer mediterráneo real.',
+      '🏖️ El Pont del Petroli de Badalona se adentra 250 m en el mar frente al Passeig Marítim.',
+    ];
+    let tipIdx = 0;
+    const tipTimer = window.setInterval(() => {
+      if (!this.loadingTipEl) return;
+      tipIdx = (tipIdx + 1) % tips.length;
+      this.loadingTipEl.innerHTML = tips[tipIdx];
+    }, 2400);
+
     try {
-      this.updateProgress(18, 'Cargando manifiesto metropolitano (52 km²) y LiDAR 2m ICGC...');
+      this.updateProgress(14, 'Descargando relieve LiDAR 2m ICGC y manifiesto (149 chunks)...', 0);
       const base = import.meta.env.BASE_URL;
       const [manRes, elevRes] = await Promise.all([
         fetch(`${base}data/world-manifest.json`),
         fetch(`${base}data/world-elevation.json`),
       ]);
+      if (!manRes.ok || !elevRes.ok) {
+        throw new Error(`HTTP ${manRes.status}/${elevRes.status} cargando datos base`);
+      }
       const [manifest, elevData]: [WorldManifest, BadalonaElevationData] = await Promise.all([
         manRes.json(),
         elevRes.json(),
       ]);
 
-      this.updateProgress(45, 'Inicializando relieve LiDAR 2m ICGC y streaming de chunks...');
+      this.updateProgress(42, 'Calculando mallas de elevación LiDAR y preparando streaming 3D...', 1);
+      await new Promise((r) => requestAnimationFrame(r));
       this.elevation = new ElevationService(elevData);
       this.chunks = new ChunkManager(manifest, this.elevation);
       this.scene.add(this.chunks.root);
@@ -200,12 +232,15 @@ class BadalonaGame {
       }
       const preloadX = this.savedState ? this.savedState.x : spawn.x;
       const preloadZ = this.savedState ? this.savedState.z : spawn.z;
-      this.updateProgress(72, "Cargando Av. d'en Martí Pujol y fachadas 3D...");
+      this.updateProgress(66, 'Cargando calles, fachadas 3D y coches aparcados de tu zona...', 1);
       await this.chunks.preloadAround(preloadX, preloadZ);
 
-      this.updateProgress(90, 'Desplegando vehículos, tráfico y modo GTA...');
+      this.updateProgress(84, 'Desplegando vehículos, tráfico IA y motor de audio...', 2);
+      await new Promise((r) => requestAnimationFrame(r));
       this.spawnEntities();
 
+      this.updateProgress(94, 'Horneando minimapa metropolitano 2048px y luz solar...', 3);
+      await new Promise((r) => requestAnimationFrame(r));
       this.hud.init(manifest, this.elevation);
       this.timeArc = new TimeArcSlider(document.querySelector('.hud-top-right')!, (mins) =>
         this.applyTimeMinutes(mins)
@@ -213,15 +248,17 @@ class BadalonaGame {
       this.timeArc.setMinutes(this.timeMinutes, false);
       this.applyTimeMinutes(this.timeMinutes);
 
-      this.updateProgress(100, '¡Barcelonès Nord & Badalona 3D listos!');
+      this.updateProgress(100, '¡Barcelona, Badalona y Montgat 3D listos!', 4);
+      window.clearInterval(tipTimer);
       setTimeout(() => {
         this.loadingScreen.style.opacity = '0';
         setTimeout(() => this.loadingScreen.classList.add('hidden'), 460);
-      }, 220);
+      }, 280);
 
       this.clock.start();
       this.loop();
     } catch (err) {
+      window.clearInterval(tipTimer);
       console.error('Failed to bootstrap Badalona 3D:', err);
       this.loadingStatus.textContent = `Error cargando mapa: ${String(err)}`;
     }
@@ -1279,6 +1316,16 @@ class BadalonaGame {
       }
 
       this.sound.updateDrone(false, 0, 0, 0, false);
+      if (this.activeVehicle && this.activeVehicle.stallEvent !== 'none') {
+        if (this.activeVehicle.stallEvent === 'stall') {
+          this.sound.playEngineStall();
+          this.cameraShake = Math.max(this.cameraShake, 0.28);
+        } else {
+          this.sound.playEngineStart(this.activeVehicle.isMoto);
+        }
+        this.activeVehicle.stallEvent = 'none';
+      }
+
       this.sound.updateVehicle(
         true,
         this.activeVehicle.rpm,
@@ -1288,7 +1335,9 @@ class BadalonaGame {
         Math.abs(this.activeVehicle.speed) * 3.6,
         this.activeVehicle.scrapeIntensity,
         this.activeVehicle.driftIntensity,
-        this.activeVehicle.isMoto
+        this.activeVehicle.isMoto,
+        this.activeVehicle.stalled,
+        this.activeVehicle.luggingIntensity
       );
       focusPos = this.activeVehicle.position;
       focusHeading = this.activeVehicle.heading;

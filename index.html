@@ -12,18 +12,30 @@
       <!-- Loading overlay -->
       <div id="loading-screen">
         <div class="loading-card">
-          <div class="loading-badge">52 KM² ESCALA REAL 1:1 · OSM + CATASTRO + ICGC LIDAR 2M</div>
+          <div class="loading-badge">BARCELONA · BADALONA · MONTGAT · ESCALA 1:1 · ICGC LIDAR 2M</div>
           <h1>BADALONA <span>3D</span></h1>
-          <p id="loading-status">Cargando Badalona, Santa Coloma, Sant Adrià y Montgat...</p>
+          <div class="loading-status-row">
+            <p id="loading-status">Conectando con la costa mediterránea...</p>
+            <span id="loading-pct">12%</span>
+          </div>
           <div class="progress-track">
             <div id="loading-bar" class="progress-fill"></div>
           </div>
+          <ul id="loading-steps" class="loading-steps">
+            <li data-step="0" class="active"><span class="step-icon">⚡</span> Descargando relieve LiDAR 2m ICGC y manifiesto (149 chunks)</li>
+            <li data-step="1"><span class="step-icon">⏳</span> Construyendo terreno, vías y fachadas 3D alrededor del jugador</li>
+            <li data-step="2"><span class="step-icon">⏳</span> Desplegando superdeportivo, moto 400 km/h, tráfico y audio</li>
+            <li data-step="3"><span class="step-icon">⏳</span> Horneando minimapa completo y cielo mediterráneo</li>
+          </ul>
+          <div id="loading-tip" class="loading-tip">
+            💡 Pulsa <b>Tab</b> o <b>⤢</b> en el minimapa para explorar de Sagrada Família a Montgat.
+          </div>
           <div class="loading-meta">
-            <span>81.716 edificios reales</span>
+            <span>193.098 edificios reales</span>
             <span>·</span>
-            <span>21.683 calles</span>
+            <span>65.354 calles</span>
             <span>·</span>
-            <span>Riu Besòs, C-31, B-20</span>
+            <span>149 chunks</span>
             <span>·</span>
             <span>LiDAR 2m + Ortofoto ICGC</span>
           </div>
@@ -80,12 +92,19 @@
           <span id="interact-text">Entrar al vehículo</span>
         </div>
 
-        <!-- Bottom-Left: Live Rotating GTA Minimap -->
-        <div class="hud-bottom-left">
-          <div class="minimap-frame">
+        <!-- Bottom-Left: Live Rotating GTA Minimap (click or Tab to expand full 52km² map!) -->
+        <div class="hud-bottom-left" id="minimap-container">
+          <div class="minimap-frame" id="minimap-frame">
             <canvas id="minimap-canvas" width="210" height="210"></canvas>
             <div class="minimap-north" id="minimap-north">N</div>
-            <div class="minimap-label">BADALONA · 1:1</div>
+            <div class="minimap-label" id="minimap-label">BADALONA · 1:1</div>
+            <button id="btn-map-expand" class="minimap-expand-btn" title="Expandir mapa completo (Tab)">⤢</button>
+            <div id="map-expanded-controls" class="map-expanded-controls hidden">
+              <button id="btn-map-zoom-in" title="Acercar">+</button>
+              <button id="btn-map-zoom-out" title="Alejar">−</button>
+              <button id="btn-map-center" title="Centrar en mi posición">🎯</button>
+              <button id="btn-map-close" title="Cerrar mapa (Esc / Tab)">✕</button>
+            </div>
           </div>
         </div>
 

@@ -681,10 +681,13 @@ export function buildRoads(
     zeroCushWeight: number
   ): { surfY: number; embLift: number; realG: number } => {
     const realG = elevation.getHeight(px, pz);
-    // Distance-uniform 10m longitudinal micro-filter strictly clamped to ±8cm of real terrain
-    const hm = elevation.getHeight(px - txU * 5.0, pz - tzU * 5.0);
-    const hp = elevation.getHeight(px + txU * 5.0, pz + tzU * 5.0);
-    const microDelta = Math.max(-0.08, Math.min(0.08, hm * 0.2 + realG * 0.6 + hp * 0.2 - realG));
+    // Smooth 5-point +/-10m longitudinal vertical curve filter (clamped to +/-28cm) to eliminate grade-change kinks
+    const hm2 = elevation.getHeight(px - txU * 10.0, pz - tzU * 10.0);
+    const hm1 = elevation.getHeight(px - txU * 5.0, pz - tzU * 5.0);
+    const hp1 = elevation.getHeight(px + txU * 5.0, pz + tzU * 5.0);
+    const hp2 = elevation.getHeight(px + txU * 10.0, pz + tzU * 10.0);
+    const smoothAvg = hm2 * 0.14 + hm1 * 0.22 + realG * 0.28 + hp1 * 0.22 + hp2 * 0.14;
+    const microDelta = Math.max(-0.28, Math.min(0.28, smoothAvg - realG));
 
     const emb0 = roadEmbankStart[ownIdx];
     const embN = roadEmbankEnd[ownIdx];
@@ -927,6 +930,50 @@ export function buildRoads(
       }
     }
 
+    // Precompute mitered vertex normals along the road polyline so curves & roundabouts form a watertight continuous ribbon
+    const miterNx = new Float64Array(nPts);
+    const miterNz = new Float64Array(nPts);
+    const isClosedLoop =
+      nPts >= 4 &&
+      Math.hypot(road.p[0][0] - road.p[nPts - 1][0], road.p[0][1] - road.p[nPts - 1][1]) < 0.8;
+    const segNx: number[] = new Array(nPts - 1).fill(0);
+    const segNz: number[] = new Array(nPts - 1).fill(0);
+    for (let sIdx = 0; sIdx < nPts - 1; sIdx++) {
+      const sdx = road.p[sIdx + 1][0] - road.p[sIdx][0];
+      const sdz = road.p[sIdx + 1][1] - road.p[sIdx][1];
+      const sl = Math.hypot(sdx, sdz);
+      if (sl >= 0.05) {
+        segNx[sIdx] = -sdz / sl;
+        segNz[sIdx] = sdx / sl;
+      }
+    }
+    for (let k = 0; k < nPts; k++) {
+      let prevIdx = k - 1;
+      let nextIdx = k;
+      if (k === 0) prevIdx = isClosedLoop ? nPts - 2 : 0;
+      if (k === nPts - 1) nextIdx = isClosedLoop ? 0 : nPts - 2;
+      while (prevIdx > 0 && segNx[prevIdx] === 0 && segNz[prevIdx] === 0) prevIdx--;
+      while (nextIdx < nPts - 2 && segNx[nextIdx] === 0 && segNz[nextIdx] === 0) nextIdx++;
+      const n0x = segNx[prevIdx] ?? 0;
+      const n0z = segNz[prevIdx] ?? 0;
+      const n1x = segNx[nextIdx] ?? n0x;
+      const n1z = segNz[nextIdx] ?? n0z;
+      let mx = n0x + n1x;
+      let mz = n0z + n1z;
+      const mLen = Math.hypot(mx, mz);
+      if (mLen < 1e-4) {
+        miterNx[k] = n1x;
+        miterNz[k] = n1z;
+      } else {
+        mx /= mLen;
+        mz /= mLen;
+        const dot = mx * n1x + mz * n1z;
+        const mScale = dot > 0.42 ? Math.min(1.5, 1.0 / dot) : 1.0;
+        miterNx[k] = mx * mScale;
+        miterNz[k] = mz * mScale;
+      }
+    }
+
     let accumLen = 0;
     for (let i = 0; i < road.p.length - 1; i++) {
       const [ax, az] = road.p[i];
@@ -940,12 +987,20 @@ export function buildRoads(
         namedSegments.push({ ax, az, bx, bz, name: road.n, type: road.t, width, length: segLen });
       }
 
-      // Fine 4m longitudinal steps so roads follow curved Badalona hills & intersection tables with zero floating chords!
-      const steps = Math.max(1, Math.ceil(segLen / 4.2));
+      // Fine 2.6m longitudinal steps on car roads so hills & curves flow smoothly without planar chords
+      const steps = Math.max(1, Math.ceil(segLen / (isCarRoad ? 2.6 : 4.2)));
       const px = (-dz / segLen) * halfW;
       const pz = (dx / segLen) * halfW;
       const nxUnit = -dz / segLen;
       const nzUnit = dx / segLen;
+      const u0x = miterNx[i];
+      const u0z = miterNz[i];
+      const u1x = miterNx[i + 1];
+      const u1z = miterNz[i + 1];
+      const m0x = u0x * halfW;
+      const m0z = u0z * halfW;
+      const m1x = u1x * halfW;
+      const m1z = u1z * halfW;
       const segHeading = Math.atan2(-dx, -dz);
 
       if (isPedestrian && !isBridge && segLen > 10 && bollardPositions.length < 90) {
@@ -1080,40 +1135,83 @@ export function buildRoads(
             containerBays.push([cxPos, cy, czPos, segHeading]);
           }
         }
-        // Parallel-parked cars placed strictly inside Zona Blava parking bays (+nxUnit side, u=0.785..1.0)
-        // Owned strictly by the chunk containing (pxPos, pzPos) so border roads NEVER duplicate/overlap!
-        const canParkHere =
-          targetBuf === asphaltOneWayBuf &&
+        // Parallel-parked cars across Zona Blava one-way bays AND two-way urban streets/avenues (outside motorways/bridges/tunnels)
+        const allowUrbanParking =
+          (targetBuf === asphaltOneWayBuf ||
+            ((targetBuf === asphaltBuf ||
+              (targetBuf === asphaltMultiBuf && road.t !== 'motorway' && road.t !== 'trunk')) &&
+              width >= 6.4)) &&
           !effBridge &&
           !isTunnel &&
           width >= 4.4 &&
-          segLen >= 16 &&
-          parkedCars.length < 85 &&
-          Math.random() < 0.55;
-        if (canParkHere) {
-          const pDist = halfW * 0.72;
-          const along = 0.25 + Math.random() * 0.50;
-          const pxPos = ax + dx * along + nxUnit * pDist;
-          const pzPos = az + dz * along + nzUnit * pDist;
-          const inThisChunk =
-            pxPos >= chunkMinX &&
-            pxPos < chunkMaxX &&
-            pzPos >= chunkMinZ &&
-            pzPos < chunkMaxZ;
-          const tooCloseOther = parkedCars.some(
-            ([ox, , oz]) => (ox - pxPos) ** 2 + (oz - pzPos) ** 2 < 6.4 * 6.4
-          );
-          if (inThisChunk && !tooCloseOther && !overlapsOtherRoad(pxPos, pzPos, rIdx, 1.15)) {
-            const roadDeckY =
-              smoothVertY[i] + (smoothVertY[i + 1] - smoothVertY[i]) * along + surfaceLift;
-            const py = Math.max(roadDeckY, elevation.getHeight(pxPos, pzPos) + baseLift);
-            // Sample road slope along car forward direction (-dx, -dz) so all 4 tires sit flush on hills!
-            const fwdX = dx / segLen;
-            const fwdZ = dz / segLen;
-            const yAhead = elevation.getHeight(pxPos + fwdX * 1.7, pzPos + fwdZ * 1.7);
-            const yBehind = elevation.getHeight(pxPos - fwdX * 1.7, pzPos - fwdZ * 1.7);
-            const pitch = THREE.MathUtils.clamp(Math.atan2(yAhead - yBehind, 3.4), -0.35, 0.35);
-            parkedCars.push([pxPos, py, pzPos, segHeading, pitch]);
+          segLen >= 10 &&
+          parkedCars.length < 450;
+
+        if (allowUrbanParking) {
+          const isOneWayBlue = targetBuf === asphaltOneWayBuf;
+          const margin = Math.min(0.24, 3.2 / segLen);
+          const slotLen = 5.8;
+          const numSlots = Math.max(1, Math.floor((segLen * (1 - 2 * margin)) / slotLen));
+          const sides: { sign: number; pDist: number; h: number }[] = isOneWayBlue
+            ? [{ sign: 1, pDist: halfW * 0.72, h: segHeading }]
+            : road.o === 1
+              ? [
+                  { sign: -1, pDist: halfW - 1.05, h: segHeading },
+                  { sign: 1, pDist: halfW - 1.05, h: segHeading },
+                ]
+              : [
+                  { sign: -1, pDist: halfW - 1.05, h: segHeading },
+                  { sign: 1, pDist: halfW - 1.05, h: segHeading + Math.PI },
+                ];
+
+          for (const sd of sides) {
+            for (let sIdx = 0; sIdx < numSlots && parkedCars.length < 450; sIdx++) {
+              if (Math.random() > 0.70) continue;
+              const along =
+                numSlots === 1
+                  ? 0.35 + Math.random() * 0.30
+                  : margin + ((sIdx + 0.28 + Math.random() * 0.44) / numSlots) * (1 - 2 * margin);
+              const pxPos = ax + dx * along + nxUnit * sd.pDist * sd.sign;
+              const pzPos = az + dz * along + nzUnit * sd.pDist * sd.sign;
+              const inThisChunk =
+                pxPos >= chunkMinX &&
+                pxPos < chunkMaxX &&
+                pzPos >= chunkMinZ &&
+                pzPos < chunkMaxZ;
+              if (!inThisChunk) continue;
+              const tooCloseOther = parkedCars.some(
+                ([ox, , oz]) => (ox - pxPos) ** 2 + (oz - pzPos) ** 2 < 5.1 * 5.1
+              );
+              if (!tooCloseOther && !overlapsOtherRoad(pxPos, pzPos, rIdx, 1.15)) {
+                const cx = ax + dx * along;
+                const cz = az + dz * along;
+                const dStep = 1.7 / segLen;
+                const tF = Math.min(1, along + dStep);
+                const tB = Math.max(0, along - dStep);
+                const spanD = Math.max(0.4, (tF - tB) * segLen);
+                const fX = ax + dx * tF, fZ = az + dz * tF;
+                const bX = ax + dx * tB, bZ = az + dz * tB;
+                const txU = dx / segLen, tzU = dz / segLen;
+
+                const evC = evalSurfacePointY(
+                  cx, cz, cx + px, cz + pz, cx - px, cz - pz, txU, tzU,
+                  accumLen + segLen * along, totalRoadLen, rIdx, halfW, ownPrio, surfaceLift, isCarRoad, 1
+                );
+                const evF = evalSurfacePointY(
+                  fX, fZ, fX + px, fZ + pz, fX - px, fZ - pz, txU, tzU,
+                  accumLen + segLen * tF, totalRoadLen, rIdx, halfW, ownPrio, surfaceLift, isCarRoad, 1
+                );
+                const evB = evalSurfacePointY(
+                  bX, bZ, bX + px, bZ + pz, bX - px, bZ - pz, txU, tzU,
+                  accumLen + segLen * tB, totalRoadLen, rIdx, halfW, ownPrio, surfaceLift, isCarRoad, 1
+                );
+                const py = evC.surfY;
+                // When facing opposite to segment direction (sd.h !== segHeading), invert pitch sign!
+                const rawPitch = THREE.MathUtils.clamp(Math.atan2(evF.surfY - evB.surfY, spanD), -0.35, 0.35);
+                const pitch = sd.h === segHeading ? rawPitch : -rawPitch;
+                parkedCars.push([pxPos, py, pzPos, sd.h, pitch]);
+              }
+            }
           }
         }
       }
@@ -1168,10 +1266,15 @@ export function buildRoads(
         const x1 = ax + dx * t1;
         const z1 = az + dz * t1;
 
-        const l0x = x0 + px, l0z = z0 + pz;
-        const r0x = x0 - px, r0z = z0 - pz;
-        const l1x = x1 + px, l1z = z1 + pz;
-        const r1x = x1 - px, r1z = z1 - pz;
+        const p0x = m0x + (m1x - m0x) * t0;
+        const p0z = m0z + (m1z - m0z) * t0;
+        const p1x = m0x + (m1x - m0x) * t1;
+        const p1z = m0z + (m1z - m0z) * t1;
+
+        const l0x = x0 + p0x, l0z = z0 + p0z;
+        const r0x = x0 - p0x, r0z = z0 - p0z;
+        const l1x = x1 + p1x, l1z = z1 + p1z;
+        const r1x = x1 - p1x, r1z = z1 - p1z;
 
         const dist0 = accumLen + segLen * t0;
         const dist1 = accumLen + segLen * t1;
@@ -1275,15 +1378,20 @@ export function buildRoads(
           const sx0 = ax + dx * ct0, sz0 = az + dz * ct0;
           const sx1 = ax + dx * ct1, sz1 = az + dz * ct1;
 
-          const slIn0x = sx0 + px, slIn0z = sz0 + pz;
-          const slIn1x = sx1 + px, slIn1z = sz1 + pz;
-          const srIn0x = sx0 - px, srIn0z = sz0 - pz;
-          const srIn1x = sx1 - px, srIn1z = sz1 - pz;
+          const swP0x = m0x + (m1x - m0x) * ct0, swP0z = m0z + (m1z - m0z) * ct0;
+          const swP1x = m0x + (m1x - m0x) * ct1, swP1z = m0z + (m1z - m0z) * ct1;
+          const swU0x = u0x + (u1x - u0x) * ct0, swU0z = u0z + (u1z - u0z) * ct0;
+          const swU1x = u0x + (u1x - u0x) * ct1, swU1z = u0z + (u1z - u0z) * ct1;
 
-          const slOut0x = slIn0x + nxUnit * sidewalkW, slOut0z = slIn0z + nzUnit * sidewalkW;
-          const slOut1x = slIn1x + nxUnit * sidewalkW, slOut1z = slIn1z + nzUnit * sidewalkW;
-          const srOut0x = srIn0x - nxUnit * sidewalkW, srOut0z = srIn0z - nzUnit * sidewalkW;
-          const srOut1x = srIn1x - nxUnit * sidewalkW, srOut1z = srIn1z - nzUnit * sidewalkW;
+          const slIn0x = sx0 + swP0x, slIn0z = sz0 + swP0z;
+          const slIn1x = sx1 + swP1x, slIn1z = sz1 + swP1z;
+          const srIn0x = sx0 - swP0x, srIn0z = sz0 - swP0z;
+          const srIn1x = sx1 - swP1x, srIn1z = sz1 - swP1z;
+
+          const slOut0x = slIn0x + swU0x * sidewalkW, slOut0z = slIn0z + swU0z * sidewalkW;
+          const slOut1x = slIn1x + swU1x * sidewalkW, slOut1z = slIn1z + swU1z * sidewalkW;
+          const srOut0x = srIn0x - swU0x * sidewalkW, srOut0z = srIn0z - swU0z * sidewalkW;
+          const srOut1x = srIn1x - swU1x * sidewalkW, srOut1z = srIn1z - swU1z * sidewalkW;
 
           const subSpan = Math.max(1e-4, t1 - t0);
           const f0 = (ct0 - t0) / subSpan;

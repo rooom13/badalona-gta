@@ -38,6 +38,11 @@ export class Vehicle {
   public steerAngle = 0;
   public rpm = 0.11; // normalized 0..1 (850..8200 RPM)
   public rpmValue = 850;
+  public stalled = false;
+  public luggingIntensity = 0; // 0..1 mechanical engine lugging/shudder intensity
+  public stallEvent: 'none' | 'stall' | 'start' = 'none';
+  private stallTimer = 0;
+  private lugSoundCooldown = 0;
   public autoTransmission = true;
   preFlipAutoMode: boolean | null = null;
   public gearNum = 1; // -1 = R, 0 = N, 1..6 = realistic 6-speed manual / auto
@@ -266,7 +271,13 @@ export class Vehicle {
     if (this.gearNum > -1) {
       this.gearNum--;
       this.shiftCutTimer = 0.11;
-      if (this.speed > 2.8 && this.gearNum >= 1) {
+      if (this.stalled && (this.gearNum === 1 || this.gearNum === 0 || this.gearNum === -1)) {
+        this.stalled = false;
+        this.stallTimer = 0;
+        this.rpm = 0.11;
+        this.stallEvent = 'start';
+      }
+      if (this.speed > 2.8 && this.gearNum >= 1 && !this.stalled) {
         this.pitchVel -= 0.65;
         this.rpm = Math.min(0.98, this.rpm + 0.16);
         this.triggerBackfire(true);
@@ -276,8 +287,14 @@ export class Vehicle {
 
   public setAutoTransmission(enabled: boolean) {
     this.autoTransmission = enabled;
-    if (enabled && this.gearNum === 0) {
-      this.gearNum = 1;
+    if (enabled) {
+      if (this.gearNum === 0) this.gearNum = 1;
+      if (this.stalled) {
+        this.stalled = false;
+        this.stallTimer = 0;
+        this.rpm = 0.11;
+        this.stallEvent = 'start';
+      }
     }
   }
 
@@ -344,6 +361,9 @@ export class Vehicle {
     this.lateralSpeed = 0;
     this.yawRate = 0;
     this.autoTransmission = restoreAuto;
+    this.stalled = false;
+    this.stallTimer = 0;
+    this.luggingIntensity = 0;
     if (restoreAuto || this.isMoto) {
       this.gearNum = 1;
       this.gear = '1';
@@ -418,15 +438,15 @@ export class Vehicle {
     // Speed-sensitive steering angle (responsive at low speed, rock-solid planted at 400 km/h)
     const speedRatio = Math.min(1, Math.abs(vForward) / effMaxSpeed);
     const maxSteer = THREE.MathUtils.lerp(
-      this.isMoto ? 0.74 : 0.68,
-      this.isMoto ? 0.11 : 0.16,
-      Math.pow(speedRatio, 0.66)
+      this.isMoto ? 0.52 : 0.68,
+      this.isMoto ? 0.085 : 0.16,
+      Math.pow(speedRatio, this.isMoto ? 0.50 : 0.66)
     );
     const targetSteer = input.steer * maxSteer;
     this.steerAngle = THREE.MathUtils.lerp(
       this.steerAngle,
       targetSteer,
-      Math.min(1, clampedDt * (effHandbrake ? 12.5 : this.isMoto ? 13.5 : 11.5))
+      Math.min(1, clampedDt * (effHandbrake ? 12.5 : this.isMoto ? 8.5 : 11.5))
     );
 
     // Manual gearbox longitudinal acceleration, 2-phase shift nose-dive -> squat re-engagement!
@@ -507,25 +527,98 @@ export class Vehicle {
           )
         : 0;
 
+    // === MANUAL TRANSMISSION LUGGING & ENGINE STALLING ("SE CALA EL MOTOR") ===
+    // In manual mode, gears >= 2 require sufficient wheel speed / RPM to sustain combustion under load.
+    // Launching from standstill or braking to a stop in a high gear chugs/judders mechanically and stalls the engine!
+    this.luggingIntensity = 0;
+    if (this.lugSoundCooldown > 0) this.lugSoundCooldown -= clampedDt;
+    const minGearRollSpeed =
+      this.gearNum <= 1
+        ? -99
+        : this.gearNum === 2
+          ? this.isMoto
+            ? 2.2
+            : 3.0
+          : gearTable[this.gearNum] * gearScale * 0.16;
+
+    if (this.autoTransmission) {
+      if (this.stalled) {
+        this.stalled = false;
+        this.stallTimer = 0;
+      }
+    } else if (this.stalled) {
+      // Pressing throttle while in 1st/N/R restarts the stalled engine; pressing throttle in gear >= 2 below min speed fails to catch & clunks!
+      if (input.throttle > 0.25 && !this.wasThrottling) {
+        if (this.gearNum <= 1 || vForward >= minGearRollSpeed) {
+          this.stalled = false;
+          this.stallTimer = 0;
+          this.rpm = 0.11;
+          this.stallEvent = 'start';
+        } else {
+          // Starter tries to turn over in high gear -> mechanical lurch + stall clunk!
+          this.pitchVel += (Math.random() - 0.5) * 1.4;
+          this.stallEvent = 'stall';
+        }
+      }
+      // Rolling jump-start (bump start) if coasting downhill fast enough in gear!
+      if (this.gearNum >= 1 && vForward > Math.max(4.5, minGearRollSpeed * 1.35)) {
+        this.stalled = false;
+        this.stallTimer = 0;
+        this.stallEvent = 'start';
+      }
+    } else if (!this.airborne && this.gearNum >= 2 && vForward < minGearRollSpeed) {
+      const deficit = Math.min(1, (minGearRollSpeed - Math.max(0, vForward)) / Math.max(1, minGearRollSpeed));
+      const underLoad = input.throttle > 0.15 || vForward < minGearRollSpeed * 0.35;
+      if (underLoad) {
+        this.luggingIntensity = Math.max(0.25, deficit);
+        // Mechanical engine bucking & chassis judder ("traqueteo")
+        const chugPhase = performance.now() * 0.042;
+        if (input.throttle > 0.1) {
+          this.pitchVel += Math.sin(chugPhase) * 1.65 * this.luggingIntensity;
+          this.heaveVel += Math.cos(chugPhase * 1.3) * 0.45 * this.luggingIntensity;
+        }
+        const stallRate = input.throttle > 0.1 ? 1.85 + deficit * 1.4 : vForward < 0.8 ? 1.45 : 0.65;
+        this.stallTimer += clampedDt * stallRate;
+        if (this.stallTimer >= 0.62) {
+          this.stalled = true;
+          this.stallTimer = 0;
+          this.luggingIntensity = 0;
+          this.pitchVel -= 1.8;
+          this.stallEvent = 'stall';
+        }
+      } else {
+        this.stallTimer = Math.max(0, this.stallTimer - clampedDt * 1.5);
+      }
+    } else {
+      this.stallTimer = Math.max(0, this.stallTimer - clampedDt * 2.5);
+    }
+
+    const engineRunningFactor = this.stalled ? 0.0 : 1.0;
+
     if (input.throttle > 0) {
       if (this.autoTransmission && vForward < -0.6) {
         // In Auto mode, pressing W while reversing brakes smoothly back to a stop
         longAccel += input.throttle * this.brakeForce * groundedFactor;
       } else if (this.gearNum === -1 && !this.autoTransmission) {
         if (vForward > -16) {
-          longAccel -= input.throttle * this.accel * 0.65 * groundedFactor * clutchFactor;
+          longAccel -= input.throttle * this.accel * 0.65 * groundedFactor * clutchFactor * engineRunningFactor;
         }
       } else if (this.gearNum >= 1) {
         if (vForward < currentGearMax) {
           const gearSpeedFrac = Math.max(0, vForward) / Math.max(1, currentGearMax);
-          // Tall-gear low-RPM lugging penalty (trying to launch in 3rd..6th gear feels bogged until RPM climbs!)
-          const lugThreshold = this.isMoto ? 0.34 : 0.25;
-          const lugPenalty =
-            this.gearNum >= 3 && gearSpeedFrac < lugThreshold
-              ? (this.isMoto ? 0.18 : 0.28) + (this.isMoto ? 0.82 : 0.72) * (gearSpeedFrac / lugThreshold)
-              : this.gearNum === 2 && gearSpeedFrac < 0.22
-                ? 0.45 + 0.55 * (gearSpeedFrac / 0.22)
-                : 1.0;
+          // When engine is lugging below minGearRollSpeed in manual mode, torque collapses to near zero (car cannot accelerate!)
+          let lugPenalty = 1.0;
+          if (!this.autoTransmission && this.gearNum >= 2 && vForward < minGearRollSpeed) {
+            lugPenalty = 0.04;
+          } else {
+            const lugThreshold = this.isMoto ? 0.34 : 0.25;
+            lugPenalty =
+              this.gearNum >= 3 && gearSpeedFrac < lugThreshold
+                ? (this.isMoto ? 0.18 : 0.28) + (this.isMoto ? 0.82 : 0.72) * (gearSpeedFrac / lugThreshold)
+                : this.gearNum === 2 && gearSpeedFrac < 0.22
+                  ? 0.45 + 0.55 * (gearSpeedFrac / 0.22)
+                  : 1.0;
+          }
           // On Moto, power chokes off sharply right at the top 7% of the gear ("se ahoga al llegar al corte")!
           const topChoke =
             this.isMoto && gearSpeedFrac > 0.93
@@ -542,7 +635,8 @@ export class Vehicle {
             topChoke *
             turboMult *
             groundedFactor *
-            clutchFactor;
+            clutchFactor *
+            engineRunningFactor;
         } else {
           // Hard fuel-cut choke at gear redline: ZERO speed gain until the rider upshifts!
           longAccel -= (this.isMoto ? 14.0 : 5.5) * groundedFactor;
@@ -632,8 +726,8 @@ export class Vehicle {
     // Yaw dynamics + Handbrake Drift (no tire turning while airborne — preserves mid-air trajectory!)
     const turnSign = vForward >= -0.05 ? 1 : -1;
     const turnAuthority = Math.min(1, Math.abs(vForward) / 3.5) * (this.airborne ? 0.08 : 1.0);
-    const handbrakeYawBoost = effHandbrake ? 1.72 : 1.0;
-    const yawGain = this.isMoto ? 3.05 : 2.75;
+    const handbrakeYawBoost = effHandbrake ? (this.isMoto ? 1.38 : 1.72) : 1.0;
+    const yawGain = this.isMoto ? 2.25 : 2.75;
     const targetYawRate = this.steerAngle * yawGain * turnAuthority * handbrakeYawBoost * turnSign;
     this.yawRate = THREE.MathUtils.lerp(
       this.yawRate,
@@ -879,13 +973,13 @@ export class Vehicle {
           // Rests naturally at ~6.3 deg on its left kickstand when parked unoccupied!
           targetLean = 0.11;
         } else if (!this.airborne) {
-          // True MotoGP centripetal lean INWARD into the turn: theta = atan(v * omega / g) + countersteer roll-in!
-          const physLean = Math.atan2(lateralG, 13.0);
+          // Smooth MotoGP centripetal lean INWARD into the turn without over-leaning
+          const physLean = Math.atan2(lateralG, 17.5);
           const speedBlend = Math.min(1, Math.abs(this.speed) / 6.5);
           const fwdSign = this.speed >= -0.1 ? 1 : -1;
-          const steerLean = this.steerAngle * speedBlend * 0.36 * fwdSign;
-          const maxLean = this.sportMode ? 0.88 : 0.72; // ~50.4 deg in Sport, ~41.2 deg in Normal!
-          targetLean = THREE.MathUtils.clamp(physLean * 1.15 + steerLean, -maxLean, maxLean);
+          const steerLean = this.steerAngle * speedBlend * 0.24 * fwdSign;
+          const maxLean = this.sportMode ? 0.64 : 0.52; // ~36.7 deg in Sport, ~29.8 deg in Normal
+          targetLean = THREE.MathUtils.clamp(physLean * 0.95 + steerLean, -maxLean, maxLean);
         } else {
           // Gently level out slightly while flying through a jump
           targetLean = normRoll * 0.92;
@@ -988,19 +1082,32 @@ export class Vehicle {
     this.pitchVel += pitchForce * clampedDt;
     this.pitchAngle += this.pitchVel * clampedDt;
 
-    // Realistic 850..8200 RPM calculation per engaged manual gear
-    if (this.gearNum === -1) {
+    // Realistic 850..8200 RPM calculation per engaged manual gear (drops to 0 when stalled!)
+    if (this.stalled) {
+      this.gear = this.gearNum === -1 ? 'R' : this.gearNum === 0 ? 'N' : String(this.gearNum);
+      this.rpm = THREE.MathUtils.lerp(this.rpm, 0, Math.min(1, clampedDt * 14));
+      this.rpmValue = this.rpm < 0.02 ? 0 : Math.round(this.rpm * (this.isMoto ? 6000 : 4000));
+    } else if (this.gearNum === -1) {
       this.gear = 'R';
       this.rpm = THREE.MathUtils.clamp(0.11 + (Math.abs(this.speed) / 16) * 0.85, 0.11, 0.98);
+      this.rpmValue = this.isMoto
+        ? Math.round(1300 + (this.rpm - 0.11) * (12200 / 0.89))
+        : Math.round(850 + (this.rpm - 0.11) * (7350 / 0.89));
     } else if (this.gearNum === 0) {
       this.gear = 'N';
       const targetRpm = input.throttle > 0 ? 0.92 : 0.11;
       this.rpm = THREE.MathUtils.lerp(this.rpm, targetRpm, Math.min(1, clampedDt * 9));
+      this.rpmValue = this.isMoto
+        ? Math.round(1300 + (this.rpm - 0.11) * (12200 / 0.89))
+        : Math.round(850 + (this.rpm - 0.11) * (7350 / 0.89));
     } else {
       this.gear = String(this.gearNum);
       const frac = Math.max(0, this.speed) / Math.max(1, currentGearMax);
       let baseRpm = 0.11 + frac * 0.89;
-      if (this.isMoto && input.throttle > 0.05) {
+      if (this.luggingIntensity > 0.05) {
+        // Engine bogging down below idle (~350-650 RPM) with rhythmic chugging fluctuation
+        baseRpm = Math.max(0.035, 0.095 - this.luggingIntensity * 0.055 + Math.sin(performance.now() * 0.05) * 0.015);
+      } else if (this.isMoto && input.throttle > 0.05) {
         // Wet multi-plate motorcycle clutch slip on launch + free-rev surge during wheelies/jumps!
         const clutchSlipFloor = this.gearNum === 1 ? 0.11 + input.throttle * 0.28 : 0.11 + input.throttle * 0.14;
         const wheelieFreeRev = (this.wheelieActive || this.airborne) ? input.throttle * 0.18 : 0;
@@ -1010,13 +1117,13 @@ export class Vehicle {
       const rpmResponse = this.isMoto ? 26 : 18;
       this.rpm = THREE.MathUtils.lerp(
         this.rpm,
-        THREE.MathUtils.clamp(targetRpm, 0.11, 1.0),
+        THREE.MathUtils.clamp(targetRpm, 0.03, 1.0),
         Math.min(1, clampedDt * rpmResponse)
       );
+      this.rpmValue = this.isMoto
+        ? Math.round(Math.max(0, 1300 + (this.rpm - 0.11) * (12200 / 0.89)))
+        : Math.round(Math.max(0, 850 + (this.rpm - 0.11) * (7350 / 0.89)));
     }
-    this.rpmValue = this.isMoto
-      ? Math.round(1300 + (this.rpm - 0.11) * (12200 / 0.89)) // 1,300 .. 13,500 RPM Supersport inline-4!
-      : Math.round(850 + (this.rpm - 0.11) * (7350 / 0.89));
 
     // Flickering blue nitro exhaust flames during double-W turbo!
     for (const flame of this.nitroFlames) {
