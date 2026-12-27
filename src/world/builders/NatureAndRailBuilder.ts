@@ -2,10 +2,12 @@ import * as THREE from 'three';
 import earcut from 'earcut';
 import type { WorldChunkData } from '../../types';
 import { ElevationService } from '../ElevationService';
+import { SpatialGrid } from '../SpatialGrid';
 import type { SharedCityMaterials } from '../SharedMaterials';
 import {
   bufToGeo,
   DRIVABLE_TYPES,
+  type DynamicTree,
   makeBuf,
   pushQuad,
   pushTerrainTriangle,
@@ -222,11 +224,14 @@ export function buildPiers(
 
 export function buildTrees(
   data: WorldChunkData,
+  chunkKey: string,
   elevation: ElevationService,
+  collider: SpatialGrid,
   mats: SharedCityMaterials,
   group: THREE.Group
-) {
-  if (data.trees.length === 0) return;
+): DynamicTree[] {
+  const dynamicTrees: DynamicTree[] = [];
+  if (data.trees.length === 0) return dynamicTrees;
 
   // Build fast 24m spatial grid of surface car-road lanes so street trees NEVER sprout inside asphalt lanes!
   interface TreeRoadSeg {
@@ -349,8 +354,9 @@ export function buildTrees(
       const [x, z] = urban[i];
       const y = elevation.getHeight(x, z);
       const sc = 0.78 + ((i * 37) % 100) / 210;
+      const rotY = (i * 1.618) % 6.28;
       dummy.position.set(x, y, z);
-      dummy.rotation.set(0, (i * 1.618) % 6.28, 0);
+      dummy.rotation.set(0, rotY, 0);
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
       grates.setMatrixAt(i, dummy.matrix);
@@ -359,6 +365,26 @@ export function buildTrees(
       trunks.setMatrixAt(i, dummy.matrix);
       canopies.setMatrixAt(i, dummy.matrix);
       sideCanopies.setMatrixAt(i, dummy.matrix);
+
+      const trunkR = 0.34 * sc;
+      collider.addCircle(x, z, trunkR, chunkKey);
+      dynamicTrees.push({
+        meshes: [trunks, canopies, sideCanopies],
+        index: i,
+        x,
+        y,
+        z,
+        baseRotY: rotY,
+        scale: sc,
+        radius: trunkR,
+        isPalm: false,
+        shakeX: 0,
+        shakeZ: 0,
+        velX: 0,
+        velZ: 0,
+        awake: false,
+        hitCooldown: 0,
+      });
     }
     grates.instanceMatrix.needsUpdate = true;
     trunks.instanceMatrix.needsUpdate = true;
@@ -399,6 +425,26 @@ export function buildTrees(
         dummy.updateMatrix();
         frondMeshes[f].setMatrixAt(i, dummy.matrix);
       }
+
+      const trunkR = 0.30 * sc;
+      collider.addCircle(x, z, trunkR, chunkKey);
+      dynamicTrees.push({
+        meshes: [pTrunks, ...frondMeshes],
+        index: i,
+        x,
+        y,
+        z,
+        baseRotY: baseRot,
+        scale: sc,
+        radius: trunkR,
+        isPalm: true,
+        shakeX: 0,
+        shakeZ: 0,
+        velX: 0,
+        velZ: 0,
+        awake: false,
+        hitCooldown: 0,
+      });
     }
     pTrunks.instanceMatrix.needsUpdate = true;
     group.add(pTrunks);
@@ -407,4 +453,6 @@ export function buildTrees(
       group.add(fm);
     }
   }
+
+  return dynamicTrees;
 }

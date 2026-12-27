@@ -444,7 +444,7 @@ class BadalonaGame {
 
     const nightZenith = new THREE.Color('#040914');
     const twilightZenith = new THREE.Color('#1e2952');
-    const dayZenith = new THREE.Color('#1d6fd6');
+    const dayZenith = new THREE.Color('#2b88f0');
     const zenithCol = nightZenith
       .clone()
       .lerp(dayZenith, dayAmount)
@@ -452,7 +452,7 @@ class BadalonaGame {
 
     const nightHorizon = new THREE.Color('#0c172b');
     const sunsetHorizon = new THREE.Color('#d9683b');
-    const dayHorizon = new THREE.Color('#a6d8f5');
+    const dayHorizon = new THREE.Color('#bfe9ff');
     const horizonCol = nightHorizon
       .clone()
       .lerp(dayHorizon, dayAmount)
@@ -461,8 +461,8 @@ class BadalonaGame {
     this.scene.background = horizonCol;
     this.scene.fog = new THREE.Fog(
       horizonCol,
-      THREE.MathUtils.lerp(640, 860, dayAmount),
-      THREE.MathUtils.lerp(1360, 1560, dayAmount)
+      THREE.MathUtils.lerp(640, 880, dayAmount),
+      THREE.MathUtils.lerp(1360, 1620, dayAmount)
     );
 
     const trueSunDir = new THREE.Vector3(sunX, sunElev, sunZ).normalize();
@@ -475,21 +475,21 @@ class BadalonaGame {
         : new THREE.Vector3(sunX * 0.6, 0.42, sunZ * 0.6).normalize();
 
     const nightSun = new THREE.Color('#6d92c4');
-    const sunsetSun = new THREE.Color('#ff7b3b');
-    const daySun = new THREE.Color('#fff6e3');
+    const sunsetSun = new THREE.Color('#ff8442');
+    const daySun = new THREE.Color('#fff9eb');
     this.sunLight.color.copy(nightSun).lerp(daySun, dayAmount).lerp(sunsetSun, goldenBand * 0.82);
-    this.sunLight.intensity = THREE.MathUtils.lerp(0.52, 2.35, dayAmount);
+    this.sunLight.intensity = THREE.MathUtils.lerp(0.55, 2.85, dayAmount);
 
     const nightHemi = new THREE.Color('#22395c');
-    const sunsetHemi = new THREE.Color('#f59462');
-    const dayHemi = new THREE.Color('#cce8ff');
+    const sunsetHemi = new THREE.Color('#f7a272');
+    const dayHemi = new THREE.Color('#e2f3ff');
     this.hemiLight.color.copy(nightHemi).lerp(dayHemi, dayAmount).lerp(sunsetHemi, goldenBand * 0.65);
 
-    const nightGround = new THREE.Color('#111827');
-    const dayGround = new THREE.Color('#7a7064');
+    const nightGround = new THREE.Color('#131b2b');
+    const dayGround = new THREE.Color('#cbb8a2');
     this.hemiLight.groundColor.copy(nightGround).lerp(dayGround, dayAmount);
-    this.hemiLight.intensity = THREE.MathUtils.lerp(0.48, 0.88, dayAmount);
-    this.renderer.toneMappingExposure = THREE.MathUtils.lerp(0.96, 1.08, dayAmount);
+    this.hemiLight.intensity = THREE.MathUtils.lerp(0.52, 1.62, dayAmount);
+    this.renderer.toneMappingExposure = THREE.MathUtils.lerp(0.98, 1.24, dayAmount);
 
     const windowGlow = THREE.MathUtils.lerp(1.35, 0.03, dayAmount);
     const lightsOn = dayAmount < 0.62;
@@ -1102,6 +1102,43 @@ class BadalonaGame {
             );
           }
           this.cameraShake = Math.max(this.cameraShake, Math.min(1.15, 0.18 + strength * 0.78));
+        }
+      );
+
+      // Solid tree trunk collisions: shake trunk/canopy, shower falling leaves & play wood/foliage hit!
+      this.chunks.updateDynamicTrees(
+        dt,
+        this.activeVehicle.position,
+        this.activeVehicle.heading,
+        this.activeVehicle.velX,
+        this.activeVehicle.velZ,
+        this.activeVehicle.isMoto,
+        (strength, canopyPos, isPalm) => {
+          this.sound.playTreeHit(strength);
+          this.particles.spawnLeafBurst(canopyPos, strength, isPalm);
+          this.cameraShake = Math.max(this.cameraShake, Math.min(0.85, strength * 0.55));
+        }
+      );
+
+      // Destructible wooden benches: smash into flying wood planks & iron legs with wood-breaking sound!
+      this.chunks.updateDynamicBenches(
+        this.activeVehicle.position,
+        this.activeVehicle.heading,
+        this.activeVehicle.velX,
+        this.activeVehicle.velZ,
+        this.activeVehicle.isMoto,
+        (strength, benchPos, benchRotY) => {
+          if (!this.activeVehicle) return;
+          this.activeVehicle.applyObstacleImpact(strength * 0.42, benchPos);
+          this.sound.playWoodBreak(strength);
+          this.particles.spawnWoodSplinters(
+            benchPos,
+            benchRotY,
+            this.activeVehicle.velX,
+            this.activeVehicle.velZ,
+            strength
+          );
+          this.cameraShake = Math.max(this.cameraShake, Math.min(0.75, 0.15 + strength * 0.42));
         }
       );
 

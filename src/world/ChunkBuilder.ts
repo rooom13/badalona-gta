@@ -5,8 +5,10 @@ import { SpatialGrid } from './SpatialGrid';
 import type { SharedCityMaterials } from './SharedMaterials';
 import {
   type BuiltChunk,
+  type DynamicBench,
   type DynamicBusStop,
   type DynamicContainer,
+  type DynamicTree,
   type RoadSegment,
 } from './builders/ChunkMeshUtils';
 import { buildBuildings } from './builders/BuildingBuilder';
@@ -20,7 +22,7 @@ import {
 } from './builders/NatureAndRailBuilder';
 import { buildFurniture } from './builders/StreetFurnitureBuilder';
 
-export type { RoadSegment, DynamicContainer, DynamicBusStop, BuiltChunk };
+export type { RoadSegment, DynamicContainer, DynamicBusStop, DynamicTree, DynamicBench, BuiltChunk };
 
 /**
  * Orchestrates building a single 1km x 1km metropolitan chunk using shared WebGL materials,
@@ -59,12 +61,8 @@ export class ChunkBuilder {
     buildBuildings(data, key, elevation, collider, mats, group);
 
     // 4. Streets, Sidewalks, Curbs, Crosswalks, Bollards, Drivable 3D Bridges & Underground Tunnels
-    const { drivableRoads, namedSegments, drivableSurfaces, dynamicContainers } = buildRoads(
-      data,
-      elevation,
-      mats,
-      group
-    );
+    const { drivableRoads, namedSegments, drivableSurfaces, dynamicContainers, dynamicBenches } =
+      buildRoads(data, elevation, mats, group);
 
     // 5. Rodalies R1 & Trambesòs Railways
     buildRailways(data, elevation, mats, group);
@@ -72,8 +70,8 @@ export class ChunkBuilder {
     // 6. Piers (Pont del Petroli)
     buildPiers(data, elevation, mats, group);
 
-    // 7. Trees (Coastal Palms + Urban Shade Trees)
-    buildTrees(data, elevation, mats, group);
+    // 7. Trees (Coastal Palms + Urban Shade Trees with solid trunk colliders & shake physics)
+    const dynamicTrees = buildTrees(data, key, elevation, collider, mats, group);
 
     // 8. Street Furniture (Traffic Lights, Glass Bus Shelters, Pharmacy Crosses, Street & Shop Signs)
     const dynamicBusStops = buildFurniture(
@@ -97,6 +95,8 @@ export class ChunkBuilder {
       drivableSurfaces,
       dynamicContainers,
       dynamicBusStops,
+      dynamicTrees,
+      dynamicBenches,
     };
   }
 }

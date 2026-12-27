@@ -829,6 +829,109 @@ export class SoundEngine {
   }
 
   /**
+   * Crisp wooden bench breaking sound: dry timber snap + layered splintering cracks + hollow wood thud.
+   */
+  public playWoodBreak(intensity = 1.0) {
+    this.unlock();
+    if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
+    const clamped = Math.min(1.3, Math.max(0.4, intensity));
+    const now = this.ctx.currentTime;
+    const sr = this.ctx.sampleRate;
+
+    // 1. Hollow wooden frame impact thump
+    const thump = this.ctx.createOscillator();
+    thump.type = 'triangle';
+    thump.frequency.setValueAtTime(190, now);
+    thump.frequency.exponentialRampToValueAtTime(54, now + 0.12);
+    const tg = this.ctx.createGain();
+    tg.gain.setValueAtTime(0.65 * clamped, now);
+    tg.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+    thump.connect(tg);
+    tg.connect(this.masterGain);
+    thump.start(now);
+    thump.stop(now + 0.14);
+
+    // 2. Staggered dry wood-plank snaps ("crack-crack-crunch!")
+    const crackAt = (delay: number, freq: number, q: number, dur: number, gain: number) => {
+      if (!this.ctx || !this.masterGain) return;
+      const t0 = now + delay;
+      const len = Math.floor(sr * dur);
+      const buf = this.ctx.createBuffer(1, len, sr);
+      const d = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) {
+        const env = Math.exp(-i / (len * 0.22));
+        const r = Math.random() * 2 - 1;
+        d[i] = r * Math.abs(r) * env;
+      }
+      const src = this.ctx.createBufferSource();
+      src.buffer = buf;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = freq;
+      bp.Q.value = q;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(gain * clamped, t0);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(this.masterGain);
+      src.start(t0);
+    };
+
+    crackAt(0.0, 980, 2.4, 0.11, 0.95);
+    crackAt(0.018, 1750, 2.8, 0.09, 0.78);
+    crackAt(0.045, 740, 2.1, 0.13, 0.65);
+    crackAt(0.085, 1420, 3.0, 0.08, 0.45);
+  }
+
+  /**
+   * Solid tree trunk thud + rustling canopy leaves when hitting a street tree.
+   */
+  public playTreeHit(intensity = 0.8) {
+    this.unlock();
+    if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
+    const clamped = Math.min(1.2, Math.max(0.3, intensity));
+    const now = this.ctx.currentTime;
+    const sr = this.ctx.sampleRate;
+
+    // 1. Heavy solid wood trunk thud
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(110, now);
+    osc.frequency.exponentialRampToValueAtTime(34, now + 0.18);
+    const og = this.ctx.createGain();
+    og.gain.setValueAtTime(0.62 * clamped, now);
+    og.gain.exponentialRampToValueAtTime(0.001, now + 0.20);
+    osc.connect(og);
+    og.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.21);
+
+    // 2. Crisp leafy canopy rustle ("shhh-shhh")
+    const dur = 0.42;
+    const len = Math.floor(sr * dur);
+    const buf = this.ctx.createBuffer(1, len, sr);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      const env = Math.sin((i / len) * Math.PI) * Math.exp(-i / (len * 0.55));
+      d[i] = (Math.random() * 2 - 1) * env;
+    }
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 3400;
+    bp.Q.value = 0.9;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.34 * clamped, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(this.masterGain);
+    src.start(now);
+  }
+
+  /**
    * Realistic shattering tempered glass ("sonido de cristales rotos") when smashing a glass bus shelter:
    * 1. Sharp brittle glass-pane crack snap
    * 2. Wide high-frequency crystalline fracture burst

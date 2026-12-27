@@ -56,6 +56,36 @@ export interface DynamicBusStop {
   hitCooldown: number;
 }
 
+export interface DynamicTree {
+  meshes: THREE.InstancedMesh[];
+  index: number;
+  x: number;
+  y: number;
+  z: number;
+  baseRotY: number;
+  scale: number;
+  radius: number;
+  isPalm: boolean;
+  shakeX: number;
+  shakeZ: number;
+  velX: number;
+  velZ: number;
+  awake: boolean;
+  hitCooldown: number;
+}
+
+export interface DynamicBench {
+  seats: THREE.InstancedMesh;
+  backs: THREE.InstancedMesh;
+  legs: THREE.InstancedMesh | null;
+  index: number;
+  x: number;
+  y: number;
+  z: number;
+  baseRotY: number;
+  broken: boolean;
+}
+
 export interface BuiltChunk {
   key: string;
   cx: number;
@@ -67,6 +97,8 @@ export interface BuiltChunk {
   drivableSurfaces: THREE.Mesh[]; // 3D bridge decks & underground tunnel floors for multi-layer wheel raycast!
   dynamicContainers: DynamicContainer[];
   dynamicBusStops: DynamicBusStop[];
+  dynamicTrees: DynamicTree[];
+  dynamicBenches: DynamicBench[];
 }
 
 export const ROAD_WIDTHS: Record<string, number> = {

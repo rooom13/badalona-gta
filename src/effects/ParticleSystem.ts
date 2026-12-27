@@ -28,6 +28,31 @@ export class ParticleSystem {
     rvy: number;
     rvz: number;
   }[] = [];
+  private leafPool: {
+    mesh: THREE.Mesh;
+    mat: THREE.MeshStandardMaterial;
+    life: number;
+    maxLife: number;
+    vx: number;
+    vy: number;
+    vz: number;
+    phase: number;
+    rvx: number;
+    rvy: number;
+    rvz: number;
+  }[] = [];
+  private woodPool: {
+    mesh: THREE.Mesh;
+    mat: THREE.MeshStandardMaterial;
+    life: number;
+    maxLife: number;
+    vx: number;
+    vy: number;
+    vz: number;
+    rvx: number;
+    rvy: number;
+    rvz: number;
+  }[] = [];
   private sparkFlashLight!: THREE.PointLight;
   private sparkFlashLife = 0;
 
@@ -35,6 +60,8 @@ export class ParticleSystem {
     this.setupSmokePool();
     this.setupSparkPool();
     this.setupGlassShardPool();
+    this.setupLeafPool();
+    this.setupWoodPool();
   }
 
   private setupSmokePool() {
@@ -209,6 +236,153 @@ export class ParticleSystem {
     }
   }
 
+  private setupLeafPool() {
+    const geo = new THREE.PlaneGeometry(0.18, 0.11);
+    const leafColors = ['#2e7d32', '#388e3c', '#43a047', '#66bb6a', '#558b2f'];
+    for (let i = 0; i < 120; i++) {
+      const mat = new THREE.MeshStandardMaterial({
+        color: leafColors[i % leafColors.length],
+        roughness: 0.78,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.95,
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.leafPool.push({
+        mesh,
+        mat,
+        life: 0,
+        maxLife: 2.8,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        phase: Math.random() * Math.PI * 2,
+        rvx: 0,
+        rvy: 0,
+        rvz: 0,
+      });
+    }
+  }
+
+  public spawnLeafBurst(canopyPos: THREE.Vector3, intensity: number, isPalm: boolean) {
+    const targetCount = Math.min(44, Math.round(18 + intensity * 22));
+    let spawned = 0;
+    for (const lf of this.leafPool) {
+      if (lf.life > 0) continue;
+      const maxLife = 2.0 + Math.random() * 1.4;
+      lf.life = maxLife;
+      lf.maxLife = maxLife;
+      lf.mesh.visible = true;
+
+      const spreadR = isPalm ? 1.8 : 2.1;
+      const ang = Math.random() * Math.PI * 2;
+      const r = Math.random() * spreadR;
+      lf.mesh.position.set(
+        canopyPos.x + Math.cos(ang) * r,
+        canopyPos.y + (Math.random() - 0.5) * (isPalm ? 0.9 : 1.7),
+        canopyPos.z + Math.sin(ang) * r
+      );
+      lf.mesh.rotation.set(
+        Math.random() * Math.PI,
+        Math.random() * Math.PI,
+        Math.random() * Math.PI
+      );
+      const sc = isPalm ? 1.35 + Math.random() * 0.7 : 0.8 + Math.random() * 0.7;
+      lf.mesh.scale.set(sc, sc * (isPalm ? 0.55 : 1.0), 1);
+
+      const burst = 1.2 + Math.random() * 2.6 * Math.min(1.3, intensity);
+      lf.vx = Math.cos(ang) * burst;
+      lf.vy = -0.3 + Math.random() * 1.6;
+      lf.vz = Math.sin(ang) * burst;
+      lf.rvx = (Math.random() - 0.5) * 8;
+      lf.rvy = (Math.random() - 0.5) * 8;
+      lf.rvz = (Math.random() - 0.5) * 8;
+      lf.mat.opacity = 0.95;
+
+      spawned++;
+      if (spawned >= targetCount) break;
+    }
+  }
+
+  private setupWoodPool() {
+    const geo = new THREE.BoxGeometry(0.46, 0.055, 0.11);
+    for (let i = 0; i < 84; i++) {
+      const isIron = i % 7 === 0;
+      const mat = new THREE.MeshStandardMaterial({
+        color: isIron ? '#1e242b' : i % 2 === 0 ? '#8c5832' : '#734525',
+        roughness: isIron ? 0.52 : 0.84,
+        metalness: isIron ? 0.6 : 0.0,
+        transparent: true,
+        opacity: 1,
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.woodPool.push({
+        mesh,
+        mat,
+        life: 0,
+        maxLife: 2.4,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        rvx: 0,
+        rvy: 0,
+        rvz: 0,
+      });
+    }
+  }
+
+  public spawnWoodSplinters(
+    benchPos: THREE.Vector3,
+    rotY: number,
+    carVelX: number,
+    carVelZ: number,
+    intensity: number
+  ) {
+    const cosR = Math.cos(rotY);
+    const sinR = Math.sin(rotY);
+    const targetCount = Math.min(24, Math.round(14 + intensity * 8));
+    let spawned = 0;
+
+    for (const w of this.woodPool) {
+      if (w.life > 0) continue;
+      const maxLife = 1.9 + Math.random() * 0.9;
+      w.life = maxLife;
+      w.maxLife = maxLife;
+      w.mesh.visible = true;
+
+      const lx = (Math.random() - 0.5) * 1.6;
+      const lz = (Math.random() - 0.5) * 0.4;
+      w.mesh.position.set(
+        benchPos.x + lx * cosR + lz * sinR,
+        benchPos.y + Math.random() * 0.45,
+        benchPos.z - lx * sinR + lz * cosR
+      );
+      w.mesh.rotation.set(
+        Math.random() * Math.PI,
+        rotY + (Math.random() - 0.5) * 0.8,
+        Math.random() * Math.PI
+      );
+      w.mesh.scale.set(0.6 + Math.random() * 0.75, 0.8 + Math.random() * 0.4, 0.7 + Math.random() * 0.5);
+
+      const ang = Math.random() * Math.PI * 2;
+      const scatter = 1.6 + Math.random() * 4.2 * intensity;
+      w.vx = carVelX * 0.42 + Math.cos(ang) * scatter;
+      w.vy = 1.6 + Math.random() * 4.4 * Math.min(1.3, intensity);
+      w.vz = carVelZ * 0.42 + Math.sin(ang) * scatter;
+      w.rvx = (Math.random() - 0.5) * 16;
+      w.rvy = (Math.random() - 0.5) * 16;
+      w.rvz = (Math.random() - 0.5) * 16;
+      w.mat.opacity = 1;
+
+      spawned++;
+      if (spawned >= targetCount) break;
+    }
+  }
+
   public update(dt: number, elevation: ElevationService) {
     for (const p of this.smokePool) {
       if (p.life <= 0) continue;
@@ -293,6 +467,77 @@ export class ParticleSystem {
       }
       if (sh.life < 0.45) {
         sh.mat.opacity = (sh.life / 0.45) * 0.85;
+      }
+    }
+
+    // Update fluttering falling leaves from shaken trees
+    for (const lf of this.leafPool) {
+      if (lf.life <= 0) continue;
+      lf.life -= dt;
+      if (lf.life <= 0) {
+        lf.mesh.visible = false;
+        continue;
+      }
+      lf.phase += dt * 5.2;
+      // Gentle gravity + high air drag + sinusoidal leaf flutter!
+      lf.vy = Math.max(-2.1, lf.vy - 4.2 * dt);
+      lf.vx *= Math.exp(-2.4 * dt);
+      lf.vz *= Math.exp(-2.4 * dt);
+      lf.mesh.position.x += (lf.vx + Math.sin(lf.phase) * 0.85) * dt;
+      lf.mesh.position.y += lf.vy * dt;
+      lf.mesh.position.z += (lf.vz + Math.cos(lf.phase * 0.8) * 0.85) * dt;
+      lf.mesh.rotation.x += lf.rvx * dt;
+      lf.mesh.rotation.y += lf.rvy * dt;
+      lf.mesh.rotation.z += lf.rvz * dt;
+
+      const groundY = elevation.getHeight(lf.mesh.position.x, lf.mesh.position.z) + 0.52;
+      if (lf.mesh.position.y <= groundY) {
+        lf.mesh.position.y = groundY;
+        lf.vy = 0;
+        lf.vx = 0;
+        lf.vz = 0;
+        lf.rvx = lf.rvy = lf.rvz = 0;
+      }
+      if (lf.life < 0.55) {
+        lf.mat.opacity = (lf.life / 0.55) * 0.95;
+      }
+    }
+
+    // Update flying wooden planks & iron splinters from broken benches
+    for (const w of this.woodPool) {
+      if (w.life <= 0) continue;
+      w.life -= dt;
+      if (w.life <= 0) {
+        w.mesh.visible = false;
+        continue;
+      }
+      w.vy -= 20.0 * dt;
+      w.mesh.position.x += w.vx * dt;
+      w.mesh.position.y += w.vy * dt;
+      w.mesh.position.z += w.vz * dt;
+      w.mesh.rotation.x += w.rvx * dt;
+      w.mesh.rotation.y += w.rvy * dt;
+      w.mesh.rotation.z += w.rvz * dt;
+
+      const groundY = elevation.getHeight(w.mesh.position.x, w.mesh.position.z) + 0.52;
+      if (w.mesh.position.y <= groundY) {
+        w.mesh.position.y = groundY;
+        if (w.vy < -1.2) {
+          w.vy = -w.vy * 0.28;
+        } else {
+          w.vy = 0;
+          w.mesh.rotation.x = THREE.MathUtils.lerp(w.mesh.rotation.x, 0, Math.min(1, dt * 10));
+          w.mesh.rotation.z = THREE.MathUtils.lerp(w.mesh.rotation.z, 0, Math.min(1, dt * 10));
+        }
+        const damp = Math.exp(-7.5 * dt);
+        w.vx *= damp;
+        w.vz *= damp;
+        w.rvx *= damp;
+        w.rvy *= damp;
+        w.rvz *= damp;
+      }
+      if (w.life < 0.45) {
+        w.mat.opacity = w.life / 0.45;
       }
     }
   }

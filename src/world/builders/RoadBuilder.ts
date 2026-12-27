@@ -9,6 +9,7 @@ import {
   makeBuf,
   pushQuad,
   ROAD_WIDTHS,
+  type DynamicBench,
   type DynamicContainer,
   type MeshBuf,
   type RoadSegment,
@@ -154,6 +155,7 @@ export function buildRoads(
   const namedSegments: RoadSegment[] = [];
   const drivableSurfaces: THREE.Mesh[] = [];
   const dynamicContainers: DynamicContainer[] = [];
+  const dynamicBenches: DynamicBench[] = [];
   const pillarPositions: { x: number; y: number; z: number; h: number }[] = [];
   const bollardPositions: [number, number, number][] = [];
   const benchTransforms: [number, number, number, number][] = [];
@@ -1476,6 +1478,17 @@ export function buildRoads(
       seats.setMatrixAt(i, dummy.matrix);
       backs.setMatrixAt(i, dummy.matrix);
       legs.setMatrixAt(i, dummy.matrix);
+      dynamicBenches.push({
+        seats,
+        backs,
+        legs,
+        index: i,
+        x,
+        y,
+        z,
+        baseRotY: h,
+        broken: false,
+      });
     }
     seats.instanceMatrix.needsUpdate = true;
     backs.instanceMatrix.needsUpdate = true;
@@ -1668,5 +1681,5 @@ export function buildRoads(
     group.add(gantry);
   }
 
-  return { drivableRoads, namedSegments, drivableSurfaces, dynamicContainers };
+  return { drivableRoads, namedSegments, drivableSurfaces, dynamicContainers, dynamicBenches };
 }

@@ -153,7 +153,7 @@ export function createSharedCityMaterials(): SharedCityMaterials {
       metalness: 0.04,
     }),
     asphaltPlain: new THREE.MeshStandardMaterial({
-      color: '#1e2229',
+      color: '#343b45',
       roughness: 0.84,
       metalness: 0.07,
       polygonOffset: true,
@@ -266,11 +266,11 @@ export function createSharedCityMaterials(): SharedCityMaterials {
       emissiveIntensity: 2.2,
     }),
     park: new THREE.MeshStandardMaterial({
-      color: '#4c7c44',
-      roughness: 0.94,
+      color: '#5ea84f',
+      roughness: 0.92,
       metalness: 0.02,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.78,
     }),
     river: new THREE.MeshStandardMaterial({
       color: '#1b6d85',
@@ -294,10 +294,10 @@ export function createSharedCityMaterials(): SharedCityMaterials {
       emissive: new THREE.Color('#facc15'),
       emissiveIntensity: 0.35,
     }),
-    treeTrunk: new THREE.MeshStandardMaterial({ color: '#5c4636', roughness: 0.95 }),
-    treeCanopy: new THREE.MeshStandardMaterial({ color: '#3b6e35', roughness: 0.88 }),
-    palmTrunk: new THREE.MeshStandardMaterial({ color: '#7a634c', roughness: 0.95 }),
-    palmCrown: new THREE.MeshStandardMaterial({ color: '#467a32', roughness: 0.85 }),
+    treeTrunk: new THREE.MeshStandardMaterial({ color: '#6b513e', roughness: 0.94 }),
+    treeCanopy: new THREE.MeshStandardMaterial({ color: '#4a9b40', roughness: 0.84 }),
+    palmTrunk: new THREE.MeshStandardMaterial({ color: '#8a7058', roughness: 0.94 }),
+    palmCrown: new THREE.MeshStandardMaterial({ color: '#58a83e', roughness: 0.82 }),
     trafficPole: new THREE.MeshStandardMaterial({ color: '#2b3038', roughness: 0.5, metalness: 0.65 }),
     trafficBox: new THREE.MeshStandardMaterial({ color: '#181c22', roughness: 0.6 }),
     trafficRed: new THREE.MeshStandardMaterial({

@@ -2,7 +2,12 @@ import * as THREE from 'three';
 import type { ChunkManager } from './ChunkManager';
 import type { OSMRoad, WorldChunkData, WorldManifest } from '../types';
 import { createRoadDirectionSignTexture } from './Textures';
-import type { DynamicContainer, DynamicBusStop } from './ChunkBuilder';
+import type {
+  DynamicBench,
+  DynamicBusStop,
+  DynamicContainer,
+  DynamicTree,
+} from './ChunkBuilder';
 
 /**
  * Simulates dynamic 3D rigid-body knock-over physics for all Badalona recycling containers:
@@ -417,6 +422,215 @@ export function updateDynamicBusStops(
         st.awake = false;
       }
     }
+  }
+
+  for (const m of dirtyMeshes) {
+    m.instanceMatrix.needsUpdate = true;
+  }
+}
+
+/**
+ * Solid tree trunk impact shake + falling leaves trigger:
+ * - Vehicle collision against any tree shakes its trunk & canopy via a damped spring
+ * - Emits falling leaves and woody thud + foliage rustle
+ */
+export function updateDynamicTrees(
+  this: ChunkManager,
+  dt: number,
+  carPos: THREE.Vector3,
+  carHeading: number,
+  carVelX: number,
+  carVelZ: number,
+  isMoto: boolean,
+  onTreeHit: (strength: number, canopyPos: THREE.Vector3, isPalm: boolean) => void
+) {
+  const clampedDt = Math.min(dt, 0.05);
+  const carSpeed = Math.hypot(carVelX, carVelZ);
+  const sinH = Math.sin(carHeading);
+  const cosH = Math.cos(carHeading);
+  const offsets = isMoto ? [0] : [-1.45, 0, 1.45];
+  const carR = isMoto ? 0.56 : 1.08;
+  const dirtyMeshes = new Set<THREE.InstancedMesh>();
+
+  for (const ch of this.loaded.values()) {
+    const list: DynamicTree[] = ch.dynamicTrees;
+    if (list.length === 0) continue;
+
+    for (let i = 0; i < list.length; i++) {
+      const t = list[i];
+      if (t.hitCooldown > 0) t.hitCooldown -= clampedDt;
+
+      if (
+        t.hitCooldown <= 0 &&
+        carSpeed > 0.65 &&
+        Math.abs(carPos.x - t.x) < 3.6 &&
+        Math.abs(carPos.z - t.z) < 3.6 &&
+        Math.abs(carPos.y - t.y) < 4.5
+      ) {
+        const hitR = carR + t.radius + 0.16;
+        let hit = false;
+        let pushX = 0;
+        let pushZ = 0;
+
+        for (let c = 0; c < offsets.length; c++) {
+          const px = carPos.x + sinH * offsets[c];
+          const pz = carPos.z + cosH * offsets[c];
+          const dx = t.x - px;
+          const dz = t.z - pz;
+          const dSq = dx * dx + dz * dz;
+          if (dSq < hitR * hitR) {
+            hit = true;
+            const d = Math.sqrt(dSq) || 0.1;
+            pushX = dx / d;
+            pushZ = dz / d;
+            break;
+          }
+        }
+
+        if (hit) {
+          t.hitCooldown = 0.28;
+          const strength = Math.min(1.35, Math.max(0.2, carSpeed / 22));
+          // Impulse tilts tree away from impact + triggers damped sway
+          const impulse = (0.75 + strength * 1.45) * (t.isPalm ? 1.25 : 1.0);
+          t.velX += pushX * impulse;
+          t.velZ += pushZ * impulse;
+          t.awake = true;
+
+          const canopyY = t.y + (t.isPalm ? 6.2 : 4.5) * t.scale;
+          onTreeHit(strength, new THREE.Vector3(t.x, canopyY, t.z), t.isPalm);
+        }
+      }
+
+      if (!t.awake) continue;
+
+      // Damped harmonic spring for natural trunk & canopy shake
+      const springK = t.isPalm ? 62 : 92;
+      const damp = t.isPalm ? 4.8 : 6.2;
+      t.velX += (-springK * t.shakeX - damp * t.velX) * clampedDt;
+      t.velZ += (-springK * t.shakeZ - damp * t.velZ) * clampedDt;
+      t.shakeX += t.velX * clampedDt;
+      t.shakeZ += t.velZ * clampedDt;
+
+      this.containerDummy.position.set(t.x, t.y, t.z);
+      this.containerDummy.scale.set(t.scale, t.scale, t.scale);
+
+      if (t.isPalm) {
+        // pTrunks + 6 radiating frondMeshes
+        this.containerDummy.rotation.set(t.shakeZ, t.baseRotY, -t.shakeX);
+        this.containerDummy.updateMatrix();
+        t.meshes[0].setMatrixAt(t.index, this.containerDummy.matrix);
+        dirtyMeshes.add(t.meshes[0]);
+
+        for (let f = 1; f < t.meshes.length; f++) {
+          this.containerDummy.rotation.set(
+            t.shakeZ,
+            t.baseRotY + ((f - 1) * Math.PI) / 3,
+            -t.shakeX
+          );
+          this.containerDummy.updateMatrix();
+          t.meshes[f].setMatrixAt(t.index, this.containerDummy.matrix);
+          dirtyMeshes.add(t.meshes[f]);
+        }
+      } else {
+        this.containerDummy.rotation.set(t.shakeZ, t.baseRotY, -t.shakeX);
+        this.containerDummy.updateMatrix();
+        for (let m = 0; m < t.meshes.length; m++) {
+          t.meshes[m].setMatrixAt(t.index, this.containerDummy.matrix);
+          dirtyMeshes.add(t.meshes[m]);
+        }
+      }
+
+      if (
+        Math.abs(t.shakeX) < 0.002 &&
+        Math.abs(t.shakeZ) < 0.002 &&
+        Math.abs(t.velX) < 0.01 &&
+        Math.abs(t.velZ) < 0.01
+      ) {
+        t.shakeX = t.shakeZ = t.velX = t.velZ = 0;
+        t.awake = false;
+      }
+    }
+  }
+
+  for (const m of dirtyMeshes) {
+    m.instanceMatrix.needsUpdate = true;
+  }
+}
+
+/**
+ * Destructible Badalona wooden benches:
+ * - Vehicle impact shatters the bench (hides intact instance, spawns flying wood planks & iron legs,
+ *   plays wood-breaking crack/splinter audio, and slightly slows the vehicle).
+ */
+export function updateDynamicBenches(
+  this: ChunkManager,
+  carPos: THREE.Vector3,
+  carHeading: number,
+  carVelX: number,
+  carVelZ: number,
+  isMoto: boolean,
+  onBenchBreak: (strength: number, benchPos: THREE.Vector3, benchRotY: number) => void
+) {
+  const carSpeed = Math.hypot(carVelX, carVelZ);
+  if (carSpeed < 0.35) return;
+
+  const sinH = Math.sin(carHeading);
+  const cosH = Math.cos(carHeading);
+  const offsets = isMoto ? [0] : [-1.45, 0, 1.45];
+  const carR = isMoto ? 0.56 : 1.02;
+  const benchR = 0.85;
+  const hitR = carR + benchR;
+  const hitRSq = hitR * hitR;
+  const dirtyMeshes = new Set<THREE.InstancedMesh>();
+
+  const processBenches = (list: DynamicBench[]) => {
+    for (let i = 0; i < list.length; i++) {
+      const b = list[i];
+      if (b.broken) continue;
+      if (
+        Math.abs(carPos.x - b.x) > 3.4 ||
+        Math.abs(carPos.z - b.z) > 3.4 ||
+        Math.abs(carPos.y - b.y) > 2.2
+      ) {
+        continue;
+      }
+
+      let hit = false;
+      for (let c = 0; c < offsets.length; c++) {
+        const px = carPos.x + sinH * offsets[c];
+        const pz = carPos.z + cosH * offsets[c];
+        const dx = b.x - px;
+        const dz = b.z - pz;
+        if (dx * dx + dz * dz < hitRSq) {
+          hit = true;
+          break;
+        }
+      }
+      if (!hit) continue;
+
+      b.broken = true;
+      this.containerDummy.position.set(b.x, b.y, b.z);
+      this.containerDummy.rotation.set(0, b.baseRotY, 0);
+      this.containerDummy.scale.set(0, 0, 0);
+      this.containerDummy.updateMatrix();
+
+      b.seats.setMatrixAt(b.index, this.containerDummy.matrix);
+      b.backs.setMatrixAt(b.index, this.containerDummy.matrix);
+      dirtyMeshes.add(b.seats);
+      dirtyMeshes.add(b.backs);
+      if (b.legs) {
+        b.legs.setMatrixAt(b.index, this.containerDummy.matrix);
+        dirtyMeshes.add(b.legs);
+      }
+
+      const strength = Math.min(1.4, Math.max(0.35, carSpeed / 18));
+      onBenchBreak(strength, new THREE.Vector3(b.x, b.y + 0.45, b.z), b.baseRotY);
+    }
+  };
+
+  processBenches(this.globalBenches);
+  for (const ch of this.loaded.values()) {
+    if (ch.dynamicBenches.length > 0) processBenches(ch.dynamicBenches);
   }
 
   for (const m of dirtyMeshes) {

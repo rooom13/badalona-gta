@@ -6,10 +6,16 @@ import { createSharedCityMaterials, type SharedCityMaterials } from './SharedMat
 import { createRoadDirectionSignTexture } from './Textures';
 import { loadTrafficSigns as loadTrafficSignsImpl } from './TrafficSignLoader';
 import { buildMediterraneanSea as buildSeaImpl, buildSkylineLandmarks as buildSkylineImpl } from './SkylineLandmarks';
-import { updateDynamicContainers as updateContainersImpl, updateDynamicBusStops as updateBusStopsImpl } from './DestructiblePropsSystem';
+import {
+  updateDynamicBenches as updateBenchesImpl,
+  updateDynamicBusStops as updateBusStopsImpl,
+  updateDynamicContainers as updateContainersImpl,
+  updateDynamicTrees as updateTreesImpl,
+} from './DestructiblePropsSystem';
 import {
   ChunkBuilder,
   type BuiltChunk,
+  type DynamicBench,
   type DynamicBusStop,
   type DynamicContainer,
   type RoadSegment,
@@ -48,6 +54,7 @@ export class ChunkManager {
   activeDrivableSurfaces: THREE.Mesh[] = [];
   speedBumps: { x: number; z: number }[] = [];
   globalContainers: DynamicContainer[] = [];
+  globalBenches: DynamicBench[] = [];
   containerDummy = new THREE.Object3D();
   listsDirty = true;
   proceduralRoot = new THREE.Group();
@@ -221,12 +228,24 @@ export class ChunkManager {
         for (let i = 0; i < data.benches.length; i++) {
           const [x, z] = data.benches[i];
           const y = this.elevation.getHeight(x, z) + 0.46;
+          const rotY = (i * 1.1) % (Math.PI * 2);
           dummy.position.set(x, y, z);
-          dummy.rotation.set(0, (i * 1.1) % (Math.PI * 2), 0);
+          dummy.rotation.set(0, rotY, 0);
           dummy.scale.set(1, 1, 1);
           dummy.updateMatrix();
           seats.setMatrixAt(i, dummy.matrix);
           backs.setMatrixAt(i, dummy.matrix);
+          this.globalBenches.push({
+            seats,
+            backs,
+            legs: null,
+            index: i,
+            x,
+            y,
+            z,
+            baseRotY: rotY,
+            broken: false,
+          });
         }
         seats.instanceMatrix.needsUpdate = true;
         backs.instanceMatrix.needsUpdate = true;
@@ -571,5 +590,15 @@ export class ChunkManager {
   /** Destructible glass bus shelters (see DestructiblePropsSystem.ts). */
   public updateDynamicBusStops(...args: Parameters<typeof updateBusStopsImpl>) {
     return updateBusStopsImpl.call(this, ...args);
+  }
+
+  /** Solid tree trunk impact shake + falling leaves (see DestructiblePropsSystem.ts). */
+  public updateDynamicTrees(...args: Parameters<typeof updateTreesImpl>) {
+    return updateTreesImpl.call(this, ...args);
+  }
+
+  /** Destructible wooden benches (see DestructiblePropsSystem.ts). */
+  public updateDynamicBenches(...args: Parameters<typeof updateBenchesImpl>) {
+    return updateBenchesImpl.call(this, ...args);
   }
 }

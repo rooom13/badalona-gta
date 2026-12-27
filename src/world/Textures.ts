@@ -518,8 +518,8 @@ export function createAsphaltTexture(): THREE.CanvasTexture {
   canvas.height = h;
   const ctx = canvas.getContext('2d')!;
 
-  // Pure crisp dark charcoal asphalt from edge to edge (3D granite curbs sit physically outside!)
-  ctx.fillStyle = '#1b1f26';
+  // Sun-bleached Mediterranean slate charcoal asphalt (crisp contrast without turning pitch black in street shadows)
+  ctx.fillStyle = '#323842';
   ctx.fillRect(0, 0, w, h);
 
   // Subtle darker tire wear tracks in both lanes
@@ -536,8 +536,8 @@ export function createAsphaltTexture(): THREE.CanvasTexture {
   for (let i = 0; i < 16000; i++) {
     const x = rand() * w;
     const y = rand() * h;
-    const v = 20 + Math.floor(rand() * 26);
-    ctx.fillStyle = `rgb(${v},${v + 2},${v + 5})`;
+    const v = 38 + Math.floor(rand() * 28);
+    ctx.fillStyle = `rgb(${v},${v + 3},${v + 6})`;
     ctx.fillRect(x, y, 2, 2);
   }
 
@@ -572,14 +572,14 @@ export function createOneWayAsphaltTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = w; canvas.height = h;
   const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = '#1e2229';
+  ctx.fillStyle = '#343b45';
   ctx.fillRect(0, 0, w, h);
 
   let s = 23456;
   const rand = () => { s = (s * 16807) % 2147483647; return (s - 1) / 2147483646; };
   for (let i = 0; i < 12000; i++) {
-    const v = 22 + Math.floor(rand() * 24);
-    ctx.fillStyle = `rgb(${v},${v + 2},${v + 5})`;
+    const v = 40 + Math.floor(rand() * 26);
+    ctx.fillStyle = `rgb(${v},${v + 3},${v + 6})`;
     ctx.fillRect(rand() * w, rand() * h, 2, 2);
   }
   // Subtle gutter shadows + dashed blue Zona Blava parking bay line on right side
@@ -617,14 +617,14 @@ export function createMultiLaneAsphaltTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = w; canvas.height = h;
   const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = '#191d24';
+  ctx.fillStyle = '#2f353f';
   ctx.fillRect(0, 0, w, h);
 
   let s = 34567;
   const rand = () => { s = (s * 16807) % 2147483647; return (s - 1) / 2147483646; };
   for (let i = 0; i < 14000; i++) {
-    const v = 18 + Math.floor(rand() * 24);
-    ctx.fillStyle = `rgb(${v},${v + 2},${v + 4})`;
+    const v = 36 + Math.floor(rand() * 26);
+    ctx.fillStyle = `rgb(${v},${v + 3},${v + 5})`;
     ctx.fillRect(rand() * w, rand() * h, 2, 2);
   }
   // Tire tracks across 3 lanes

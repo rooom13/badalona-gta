@@ -7,13 +7,21 @@ export interface BuildingCollider {
   pts: [number, number][];
 }
 
+export interface CircleCollider {
+  chunkKey: string;
+  x: number;
+  z: number;
+  radius: number;
+}
+
 /**
- * Chunk-aware spatial hash grid indexing building polygons for O(1) collision resolution
+ * Chunk-aware spatial hash grid indexing building polygons & tree trunks for O(1) collision resolution
  * and clean unloading when streaming across the 52 km² metropolitan area.
  */
 export class SpatialGrid {
   private cellSize = 40;
   private cells = new Map<string, BuildingCollider[]>();
+  private circleCells = new Map<string, CircleCollider[]>();
   private chunkCells = new Map<string, Set<string>>();
 
   private key(cx: number, cz: number): string {
@@ -57,15 +65,49 @@ export class SpatialGrid {
     }
   }
 
+  public addCircle(x: number, z: number, radius: number, chunkKey = 'global'): void {
+    const collider: CircleCollider = { chunkKey, x, z, radius };
+    const cx0 = Math.floor((x - radius) / this.cellSize);
+    const cx1 = Math.floor((x + radius) / this.cellSize);
+    const cz0 = Math.floor((z - radius) / this.cellSize);
+    const cz1 = Math.floor((z + radius) / this.cellSize);
+
+    let touched = this.chunkCells.get(chunkKey);
+    if (!touched) {
+      touched = new Set();
+      this.chunkCells.set(chunkKey, touched);
+    }
+
+    for (let cx = cx0; cx <= cx1; cx++) {
+      for (let cz = cz0; cz <= cz1; cz++) {
+        const k = this.key(cx, cz);
+        let list = this.circleCells.get(k);
+        if (!list) {
+          list = [];
+          this.circleCells.set(k, list);
+        }
+        list.push(collider);
+        touched.add(k);
+      }
+    }
+  }
+
   public removeChunk(chunkKey: string): void {
     const touched = this.chunkCells.get(chunkKey);
     if (!touched) return;
     for (const k of touched) {
       const list = this.cells.get(k);
-      if (!list) continue;
-      const filtered = list.filter((c) => c.chunkKey !== chunkKey);
-      if (filtered.length === 0) this.cells.delete(k);
-      else this.cells.set(k, filtered);
+      if (list) {
+        const filtered = list.filter((c) => c.chunkKey !== chunkKey);
+        if (filtered.length === 0) this.cells.delete(k);
+        else this.cells.set(k, filtered);
+      }
+      const cList = this.circleCells.get(k);
+      if (cList) {
+        const filteredC = cList.filter((c) => c.chunkKey !== chunkKey);
+        if (filteredC.length === 0) this.circleCells.delete(k);
+        else this.circleCells.set(k, filteredC);
+      }
     }
     this.chunkCells.delete(chunkKey);
   }
@@ -86,10 +128,34 @@ export class SpatialGrid {
     let nx = 0;
     let nz = 0;
     const checked = new Set<BuildingCollider>();
+    const checkedCircles = new Set<CircleCollider>();
 
     for (let cx = cx0; cx <= cx1; cx++) {
       for (let cz = cz0; cz <= cz1; cz++) {
-        const list = this.cells.get(this.key(cx, cz));
+        const k = this.key(cx, cz);
+        const cList = this.circleCells.get(k);
+        if (cList) {
+          for (const c of cList) {
+            if (checkedCircles.has(c)) continue;
+            checkedCircles.add(c);
+            const dx = outX - c.x;
+            const dz = outZ - c.z;
+            const minR = radius + c.radius;
+            const dSq = dx * dx + dz * dz;
+            if (dSq < minR * minR) {
+              const dist = Math.sqrt(dSq) || 0.001;
+              const cnx = dx / dist;
+              const cnz = dz / dist;
+              outX = c.x + cnx * minR;
+              outZ = c.z + cnz * minR;
+              hit = true;
+              nx = cnx;
+              nz = cnz;
+            }
+          }
+        }
+
+        const list = this.cells.get(k);
         if (!list) continue;
         for (const b of list) {
           if (checked.has(b)) continue;
