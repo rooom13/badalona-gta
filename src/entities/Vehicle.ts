@@ -36,6 +36,7 @@ export class Vehicle {
   public gearNum = 1; // -1 = R, 0 = N, 1..6 = realistic 6-speed manual / auto
   public gear: string = '1';
   public drifting = false;
+  public driftIntensity = 0; // 0..1 tire slip intensity for realistic tire screech
   public sportMode = false; // Default: Normal mode (X toggles Sport mode)
   public turboActive = false;
   public airborne = false;
@@ -1135,10 +1136,15 @@ export class Vehicle {
     this.lateralSpeed = newLateral;
     this.velX = nfx * newForward + nrx * newLateral;
     this.velZ = nfz * newForward + nrz * newLateral;
+    const absLat = Math.abs(this.lateralSpeed);
+    const absSpd = Math.abs(this.speed);
     this.drifting =
       !this.airborne &&
-      ((Math.abs(this.lateralSpeed) > 2.6 && Math.abs(this.speed) > 6.5) ||
-        (input.handbrake && Math.abs(this.speed) > 8.0));
+      ((absLat > 1.7 && absSpd > 5.0) ||
+        (input.handbrake && absSpd > 4.2));
+    this.driftIntensity = this.drifting
+      ? Math.min(1, Math.max(absLat / 7.5, input.handbrake ? absSpd / 18 : 0))
+      : 0;
 
     // Integrate world XZ position
     const nextX = this.position.x + this.velX * clampedDt;

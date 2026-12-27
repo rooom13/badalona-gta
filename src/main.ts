@@ -761,7 +761,11 @@ class BadalonaGame {
     this.canvas.addEventListener(
       'wheel',
       (e) => {
-        this.orbitDist = THREE.MathUtils.clamp(this.orbitDist + e.deltaY * 0.008, 3.5, 48);
+        if (this.inDrone) {
+          this.drone.adjustSpeedScale(e.deltaY);
+        } else {
+          this.orbitDist = THREE.MathUtils.clamp(this.orbitDist + e.deltaY * 0.008, 3.5, 48);
+        }
       },
       { passive: true }
     );
@@ -1019,7 +1023,8 @@ class BadalonaGame {
         this.activeVehicle.drifting,
         this.activeVehicle.turboActive,
         Math.abs(this.activeVehicle.speed) * 3.6,
-        this.activeVehicle.scrapeIntensity
+        this.activeVehicle.scrapeIntensity,
+        this.activeVehicle.driftIntensity
       );
       focusPos = this.activeVehicle.position;
       focusHeading = this.activeVehicle.heading;
@@ -1156,11 +1161,13 @@ class BadalonaGame {
       inDrone: this.inDrone,
       droneSpeedKmh: this.drone.speed * 3.6,
       droneAltAgl: this.drone.altitudeAGL,
+      droneSpeedScale: this.drone.speedScale,
       activeVehicle: this.activeVehicle,
       nearbyVehicle: this.findNearbyVehicle(),
       allVehicles: this.vehicles,
       trafficPositions: this.traffic.cars.map((c) => ({ x: c.position.x, z: c.position.z })),
       namedSegments: this.chunks.getActiveNamedSegments(),
+      activeRoads: this.chunks.getActiveDrivableRoads(),
       isSprinting: this.player.isSprinting,
       isMoving: this.player.isMoving,
       fps: this.smoothFps,

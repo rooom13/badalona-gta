@@ -25,6 +25,7 @@ export class Drone {
   public pitch = -0.18;
   public speed = 0;
   public altitudeAGL = 0;
+  public speedScale = 1.0; // Mouse-wheel adjustable drone speed multiplier (0.15x .. 3.5x)
 
   constructor() {
     this.root.add(this.bodyGroup);
@@ -99,13 +100,19 @@ export class Drone {
     this.root.visible = true;
   }
 
+  public adjustSpeedScale(deltaY: number) {
+    // Scroll up (deltaY < 0) = faster, scroll down (deltaY > 0) = slower!
+    const factor = deltaY < 0 ? 1.18 : 1 / 1.18;
+    this.speedScale = THREE.MathUtils.clamp(this.speedScale * factor, 0.15, 3.5);
+  }
+
   public update(dt: number, input: DroneInput, elevation: ElevationService) {
     const clampedDt = Math.min(dt, 0.05);
     this.yaw = input.yaw;
     this.pitch = input.pitch;
 
-    const maxSpeed = input.turbo ? 115 : 36; // ~130 km/h normal, ~414 km/h turbo!
-    const vertSpeed = input.turbo ? 55 : 20;
+    const maxSpeed = (input.turbo ? 115 : 36) * this.speedScale;
+    const vertSpeed = (input.turbo ? 55 : 20) * Math.max(0.4, Math.min(2.2, this.speedScale));
 
     // Horizontal movement along drone yaw
     const fx = -Math.sin(this.yaw);

@@ -1,4 +1,4 @@
-import type { CameraMode, TimeOfDay, WorldManifest } from '../types';
+import type { CameraMode, OSMRoad, TimeOfDay, WorldManifest } from '../types';
 import { ElevationService } from '../world/ElevationService';
 import type { RoadSegment } from '../world/ChunkBuilder';
 import type { Vehicle } from '../entities/Vehicle';
@@ -11,11 +11,13 @@ export interface HUDUpdateState {
   inDrone: boolean;
   droneSpeedKmh: number;
   droneAltAgl: number;
+  droneSpeedScale: number;
   activeVehicle: Vehicle | null;
   nearbyVehicle: Vehicle | null;
   allVehicles: Vehicle[];
   trafficPositions: { x: number; z: number }[];
   namedSegments: RoadSegment[];
+  activeRoads: OSMRoad[];
   isSprinting: boolean;
   isMoving: boolean;
   fps: number;
@@ -80,12 +82,32 @@ export class HUD {
   private elevation!: ElevationService;
   private neighborhoods: NeighborhoodData | null = null;
   private streetTimer = 0;
+  private minimapWide = false;
+  private smoothPxPerM = 0.68;
+
+  private static readonly MAP_LANDMARKS: { x: number; z: number; tag: string; color: string }[] = [
+    { x: 1083, z: -439, tag: 'L2', color: '#a855f7' }, // Metro Pompeu Fabra
+    { x: 1318, z: -195, tag: 'R1', color: '#38bdf8' }, // Estació Rodalies Badalona
+    { x: 1176, z: -635, tag: 'Vila', color: '#f59e0b' }, // Plaça de la Vila
+    { x: 1030, z: 270, tag: 'Pier', color: '#06b6d4' }, // Pont del Petroli
+    { x: 688, z: 1100, tag: 'Port', color: '#38bdf8' }, // Port de Badalona
+    { x: -114, z: 205, tag: 'Olímp', color: '#f97316' }, // Palau Olímpic
+    { x: 20, z: 1840, tag: '3X', color: '#ef4444' }, // Les Tres Xemeneies
+    { x: -2107, z: -826, tag: 'SCG', color: '#22c55e' }, // Santa Coloma
+    { x: 3222, z: -2085, tag: 'MGT', color: '#eab308' }, // Montgat
+  ];
 
   constructor() {
     this.mapBuffer = document.createElement('canvas');
     this.mapBuffer.width = this.mapPx;
     this.mapBuffer.height = this.mapPx;
     this.buildRaceGaugeTicks();
+    this.minimapCanvas.style.pointerEvents = 'auto';
+    this.minimapCanvas.style.cursor = 'pointer';
+    this.minimapCanvas.title = 'Clic para cambiar zoom del minimapa';
+    this.minimapCanvas.addEventListener('click', () => {
+      this.minimapWide = !this.minimapWide;
+    });
   }
 
   /**
@@ -266,7 +288,7 @@ export class HUD {
       this.footHudEl.classList.add('hidden');
       this.droneHudEl.classList.remove('hidden');
       this.interactEl.classList.add('hidden');
-      this.modeEl.textContent = '🚁 DRON LIBRE · Vuelo 360°';
+      this.modeEl.textContent = `🚁 DRON LIBRE · Vel ×${state.droneSpeedScale.toFixed(1)}`;
       this.droneSpeedEl.textContent = String(Math.round(state.droneSpeedKmh));
       this.droneAltEl.textContent = `${Math.round(state.droneAltAgl)}m`;
     } else if (state.inVehicle && state.activeVehicle) {
@@ -443,55 +465,185 @@ export class HUD {
     const h = this.minimapCanvas.height;
     const halfW = w * 0.5;
     const halfH = h * 0.5;
-    const zoom = 4.2;
+
+    // Speed-adaptive GPS zoom (close & detailed in city streets, wider lookahead at 200+ km/h!)
+    const speedKmh = state.inVehicle && state.activeVehicle ? Math.abs(state.activeVehicle.speed) * 3.6 : 0;
+    const basePxPerM = this.minimapWide ? 0.28 : 0.72 - Math.min(0.34, (speedKmh / 240) * 0.34);
+    this.smoothPxPerM += (basePxPerM - this.smoothPxPerM) * 0.12;
+    const pxPerM = this.smoothPxPerM;
+    const viewRadius = (Math.hypot(halfW, halfH) / pxPerM) + 45;
 
     ctx.clearRect(0, 0, w, h);
-    ctx.fillStyle = '#0c1c2e';
+    ctx.fillStyle = '#0a2540';
     ctx.fillRect(0, 0, w, h);
 
-    const [px, py] = this.worldToBuf(state.x, state.z);
+    // 1. Pre-baked topographic & coastline background aligned cleanly to pxPerM
+    const [bufPx, bufPy] = this.worldToBuf(state.x, state.z);
+    const bufScale = (this.mapSpan / this.mapPx) * pxPerM;
 
     ctx.save();
     ctx.translate(halfW, halfH);
     ctx.rotate(state.heading);
-    ctx.scale(zoom, zoom);
-    ctx.drawImage(this.mapBuffer, -px, -py);
 
-    // Traffic dots
-    ctx.fillStyle = 'rgba(226, 232, 240, 0.78)';
-    for (const tc of state.trafficPositions) {
-      const [tx, ty] = this.worldToBuf(tc.x, tc.z);
+    ctx.save();
+    ctx.scale(bufScale, bufScale);
+    ctx.drawImage(this.mapBuffer, -bufPx, -bufPy);
+    ctx.restore();
+
+    // 2. Crisp LIVE GTA-style vector street network (ALL streets in active chunks!)
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    const drawRoadLayer = (
+      filter: (t: string) => boolean,
+      stroke: string,
+      widthPx: number,
+      casingStroke?: string
+    ) => {
       ctx.beginPath();
-      ctx.arc(tx - px, ty - py, 0.9, 0, Math.PI * 2);
+      for (let i = 0; i < state.activeRoads.length; i++) {
+        const r = state.activeRoads[i];
+        if (!filter(r.t) || r.p.length < 2) continue;
+        // Quick reject by first/last point distance
+        const p0 = r.p[0];
+        const pLast = r.p[r.p.length - 1];
+        if (
+          Math.abs(p0[0] - state.x) > viewRadius &&
+          Math.abs(pLast[0] - state.x) > viewRadius
+        ) {
+          continue;
+        }
+        if (
+          Math.abs(p0[1] - state.z) > viewRadius &&
+          Math.abs(pLast[1] - state.z) > viewRadius
+        ) {
+          continue;
+        }
+        ctx.moveTo((p0[0] - state.x) * pxPerM, (p0[1] - state.z) * pxPerM);
+        for (let j = 1; j < r.p.length; j++) {
+          ctx.lineTo((r.p[j][0] - state.x) * pxPerM, (r.p[j][1] - state.z) * pxPerM);
+        }
+      }
+      if (casingStroke) {
+        ctx.strokeStyle = casingStroke;
+        ctx.lineWidth = widthPx + 2.2;
+        ctx.stroke();
+      }
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = widthPx;
+      ctx.stroke();
+    };
+
+    // Local residential / living / service streets (previously completely invisible!)
+    drawRoadLayer(
+      (t) => t === 'residential' || t === 'unclassified' || t === 'living_street' || t === 'service',
+      '#7b8ca3',
+      Math.max(2.0, 4.6 * pxPerM),
+      'rgba(10, 18, 30, 0.7)'
+    );
+    // Tertiary & Secondary avenues
+    drawRoadLayer(
+      (t) => t === 'tertiary' || t === 'secondary',
+      '#cbd5e1',
+      Math.max(2.8, 6.8 * pxPerM),
+      'rgba(10, 18, 30, 0.85)'
+    );
+    // Primary arteries
+    drawRoadLayer(
+      (t) => t === 'primary',
+      '#f8fafc',
+      Math.max(3.6, 8.2 * pxPerM),
+      '#0f172a'
+    );
+    // C-31 / B-20 Motorways & Trunks
+    drawRoadLayer(
+      (t) => t === 'motorway' || t === 'trunk' || t === 'motorway_link',
+      '#f59e0b',
+      Math.max(4.2, 9.5 * pxPerM),
+      '#451a03'
+    );
+
+    // 3. Landmark GPS pins (R1, L2 Pompeu Fabra, Port, Pier, Olímpic, 3X...)
+    for (const lm of HUD.MAP_LANDMARKS) {
+      const lx = (lm.x - state.x) * pxPerM;
+      const lz = (lm.z - state.z) * pxPerM;
+      if (Math.hypot(lx, lz) > halfW - 6) continue;
+      ctx.save();
+      ctx.translate(lx, lz);
+      ctx.rotate(-state.heading); // Keep landmark tags upright!
+      ctx.fillStyle = lm.color;
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(0, 0, 4.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.font = '800 8.5px Inter, sans-serif';
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'center';
+      ctx.fillText(lm.tag, 0, -6.5);
+      ctx.restore();
+    }
+
+    // 4. AI Traffic blips
+    ctx.fillStyle = 'rgba(248, 250, 252, 0.82)';
+    for (const tc of state.trafficPositions) {
+      const tx = (tc.x - state.x) * pxPerM;
+      const tz = (tc.z - state.z) * pxPerM;
+      if (Math.abs(tx) > halfW || Math.abs(tz) > halfH) continue;
+      ctx.beginPath();
+      ctx.arc(tx, tz, 2.0, 0, Math.PI * 2);
       ctx.fill();
     }
 
-    // Player-drivable vehicle blips
+    // 5. Player-drivable parked vehicles (Taxi yellow, SUV/Supercar cyan)
     for (const v of state.allVehicles) {
       if (state.inVehicle && v === state.activeVehicle) continue;
-      const [vx, vy] = this.worldToBuf(v.position.x, v.position.z);
+      const vx = (v.position.x - state.x) * pxPerM;
+      const vz = (v.position.z - state.z) * pxPerM;
+      if (Math.abs(vx) > halfW || Math.abs(vz) > halfH) continue;
       ctx.fillStyle = v.preset === 'taxi' ? '#facc15' : '#38bdf8';
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 1.2;
       ctx.beginPath();
-      ctx.arc(vx - px, vy - py, 1.8, 0, Math.PI * 2);
+      ctx.arc(vx, vz, 3.6, 0, Math.PI * 2);
       ctx.fill();
+      ctx.stroke();
     }
     ctx.restore();
 
-    // Player chevron
+    // 6. Subtle forward vision cone + Player GPS chevron
     ctx.save();
     ctx.translate(halfW, halfH);
+    const coneGrad = ctx.createRadialGradient(0, 0, 2, 0, -24, 34);
+    coneGrad.addColorStop(0, 'rgba(245, 158, 11, 0.32)');
+    coneGrad.addColorStop(1, 'rgba(245, 158, 11, 0)');
+    ctx.fillStyle = coneGrad;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.arc(0, 0, 34, -Math.PI * 0.72, -Math.PI * 0.28);
+    ctx.closePath();
+    ctx.fill();
+
     ctx.fillStyle = '#f59e0b';
     ctx.strokeStyle = '#0f172a';
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(0, -8);
-    ctx.lineTo(6, 7);
-    ctx.lineTo(0, 4);
-    ctx.lineTo(-6, 7);
+    ctx.moveTo(0, -9);
+    ctx.lineTo(6.5, 7);
+    ctx.lineTo(0, 3.5);
+    ctx.lineTo(-6.5, 7);
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
     ctx.restore();
+
+    // Subtle radar ring border & zoom hint
+    ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(halfW, halfH, 46, 0, Math.PI * 2);
+    ctx.stroke();
 
     this.northEl.style.transform = `rotate(${((state.heading * 180) / Math.PI).toFixed(0)}deg)`;
   }

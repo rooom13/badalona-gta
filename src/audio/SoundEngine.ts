@@ -12,6 +12,10 @@ export class SoundEngine {
   private engineGain: GainNode | null = null;
   private engineFilter: BiquadFilterNode | null = null;
   private screechGain: GainNode | null = null;
+  private screechFilter: BiquadFilterNode | null = null;
+  private screechOsc1: OscillatorNode | null = null;
+  private screechOsc2: OscillatorNode | null = null;
+  private screechToneGain: GainNode | null = null;
   // Continuous metal-on-wall scraping screech layer ("chirrido continuo al rallar")
   private scrapeGain: GainNode | null = null;
   private scrapeFilter: BiquadFilterNode | null = null;
@@ -77,17 +81,38 @@ export class SoundEngine {
     noiseSrc.buffer = noiseBuf;
     noiseSrc.loop = true;
 
-    const screechFilter = this.ctx.createBiquadFilter();
-    screechFilter.type = 'bandpass';
-    screechFilter.frequency.value = 1350;
-    screechFilter.Q.value = 7;
+    // Realistic Tire Drift Screech: filtered rubber-scrub noise + dual resonant stick-slip squeal oscillators!
+    this.screechFilter = this.ctx.createBiquadFilter();
+    this.screechFilter.type = 'bandpass';
+    this.screechFilter.frequency.value = 1650;
+    this.screechFilter.Q.value = 3.2;
 
     this.screechGain = this.ctx.createGain();
     this.screechGain.gain.value = 0;
 
-    noiseSrc.connect(screechFilter);
-    screechFilter.connect(this.screechGain);
+    noiseSrc.connect(this.screechFilter);
+    this.screechFilter.connect(this.screechGain);
     this.screechGain.connect(this.masterGain);
+
+    // Tonal rubber stick-slip resonance (what actually makes tires SQUEAL on asphalt!)
+    this.screechOsc1 = this.ctx.createOscillator();
+    this.screechOsc1.type = 'triangle';
+    this.screechOsc1.frequency.value = 980;
+    this.screechOsc2 = this.ctx.createOscillator();
+    this.screechOsc2.type = 'sawtooth';
+    this.screechOsc2.frequency.value = 1520;
+    const squealBp = this.ctx.createBiquadFilter();
+    squealBp.type = 'bandpass';
+    squealBp.frequency.value = 1350;
+    squealBp.Q.value = 3.5;
+    this.screechToneGain = this.ctx.createGain();
+    this.screechToneGain.gain.value = 0;
+    this.screechOsc1.connect(squealBp);
+    this.screechOsc2.connect(squealBp);
+    squealBp.connect(this.screechToneGain);
+    this.screechToneGain.connect(this.masterGain);
+    this.screechOsc1.start();
+    this.screechOsc2.start();
 
     // Continuous metallic wall-scrape screech ("chirrido metálico continuo")
     this.scrapeFilter = this.ctx.createBiquadFilter();
@@ -196,7 +221,8 @@ export class SoundEngine {
     drifting: boolean,
     turbo = false,
     speedKmh = 0,
-    scrapeIntensity = 0
+    scrapeIntensity = 0,
+    driftIntensity = 0
   ) {
     if (
       !this.initialized ||
@@ -206,6 +232,10 @@ export class SoundEngine {
       !this.engineGain ||
       !this.engineFilter ||
       !this.screechGain ||
+      !this.screechFilter ||
+      !this.screechOsc1 ||
+      !this.screechOsc2 ||
+      !this.screechToneGain ||
       !this.scrapeGain ||
       !this.scrapeFilter ||
       !this.scrapeOsc ||
@@ -222,6 +252,7 @@ export class SoundEngine {
     if (!inVehicle) {
       this.engineGain.gain.setTargetAtTime(0, now, 0.08);
       this.screechGain.gain.setTargetAtTime(0, now, 0.06);
+      this.screechToneGain.gain.setTargetAtTime(0, now, 0.06);
       this.scrapeGain.gain.setTargetAtTime(0, now, 0.04);
       this.scrapeOscGain.gain.setTargetAtTime(0, now, 0.04);
       this.rocketNoiseGain.gain.setTargetAtTime(0, now, 0.08);
@@ -236,7 +267,20 @@ export class SoundEngine {
     this.engineOsc2.frequency.setTargetAtTime(baseFreq * 1.98, now, 0.04);
     this.engineFilter.frequency.setTargetAtTime(210 + rpm * 950 + throttle * 350, now, 0.05);
     this.engineGain.gain.setTargetAtTime(0.11 + throttle * 0.09 + rpm * 0.05, now, 0.05);
-    this.screechGain.gain.setTargetAtTime(drifting ? 0.14 : 0, now, 0.05);
+
+    // Audible, realistic rubber tire screech modulated by slip intensity & speed!
+    const slip = drifting ? Math.max(0.35, driftIntensity) : 0;
+    if (slip > 0.02) {
+      const pitchMod = 1.0 + Math.min(0.45, speedKmh / 160) + (Math.random() - 0.5) * 0.06;
+      this.screechFilter.frequency.setTargetAtTime(1450 * pitchMod, now, 0.03);
+      this.screechGain.gain.setTargetAtTime(0.28 + slip * 0.34, now, 0.03);
+      this.screechOsc1.frequency.setTargetAtTime(860 * pitchMod, now, 0.03);
+      this.screechOsc2.frequency.setTargetAtTime(1340 * pitchMod, now, 0.03);
+      this.screechToneGain.gain.setTargetAtTime(0.08 + slip * 0.14, now, 0.03);
+    } else {
+      this.screechGain.gain.setTargetAtTime(0, now, 0.05);
+      this.screechToneGain.gain.setTargetAtTime(0, now, 0.05);
+    }
 
     // Continuous metallic wall-grinding screech while scraping along a wall!
     if (scrapeIntensity > 0.02) {

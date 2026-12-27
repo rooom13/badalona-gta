@@ -870,6 +870,7 @@ export class ChunkBuilder {
     const asphaltBuf = makeBuf();
     const asphaltOneWayBuf = makeBuf();
     const asphaltMultiBuf = makeBuf();
+    const junctionUnderlayBuf = makeBuf(); // Plain #1e2229 asphalt underlay BELOW lane markings
     const panotBuf = makeBuf();
     const sauloBuf = makeBuf();
     const cobbleBuf = makeBuf();
@@ -894,23 +895,80 @@ export class ChunkBuilder {
     const trashBinPositions: [number, number, number][] = [];
     const containerBays: [number, number, number, number][] = [];
     const parkedCars: [number, number, number, number][] = []; // x, y, z, heading
-    const gantryPositions: [number, number, number, number, number][] = []; // x, y, z, heading, width
+    const gantryPositions: { x: number; y: number; z: number; heading: number; width: number; route: 'C31' | 'B20' | 'B10'; goingNE: boolean }[] = [];
 
-    // Pre-index all car-road & cycleway segments into a fast spatial hash so raised sidewalks
-    // NEVER overlap parallel carriageways, bike lanes, or perpendicular intersections!
+    const isMotorwayFamily = (t: string) =>
+      t === 'motorway' || t === 'trunk' || t === 'motorway_link' || t === 'trunk_link';
+    const roadPriorityOf = (t: string): number => {
+      if (t === 'motorway' || t === 'trunk') return 6;
+      if (t === 'motorway_link' || t === 'trunk_link') return 5.5;
+      if (t === 'primary' || t === 'primary_link') return 5;
+      if (t === 'secondary' || t === 'secondary_link') return 4;
+      if (t === 'tertiary' || t === 'tertiary_link') return 3;
+      if (t === 'residential' || t === 'unclassified') return 2;
+      if (t === 'living_street' || t === 'service') return 1;
+      return 0;
+    };
+    const surfaceLiftOf = (t: string, isCar: boolean, isCyc: boolean) =>
+      t === 'primary' || t === 'motorway' || t === 'trunk'
+        ? 0.52
+        : t === 'motorway_link' || t === 'trunk_link' || t === 'primary_link'
+          ? 0.51
+          : t === 'secondary' || t === 'tertiary'
+            ? 0.50
+            : isCar
+              ? 0.49
+              : isCyc
+                ? 0.47
+                : 0.46;
+
+    // 1. Pre-compute widths & index car-road vs cycle/pedestrian segments into separate spatial hashes
     interface SegBox {
       roadIdx: number;
-      ax: number; az: number; bx: number; bz: number;
+      ax: number;
+      az: number;
+      bx: number;
+      bz: number;
+      ux: number;
+      uz: number;
+      len: number;
       halfW: number;
+      prio: number;
+      surfLift: number;
+      isBridge: boolean;
+      effLayer: number;
     }
-    const segBuckets = new Map<string, SegBox[]>();
+    const carSegBuckets = new Map<string, SegBox[]>();
+    const nonCarSegBuckets = new Map<string, SegBox[]>();
     const cellSz = 24;
-    const roadWidthsComputed: number[] = new Array(data.roads.length).fill(0);
+    const nRoads = data.roads.length;
+    const roadWidthsComputed: number[] = new Array(nRoads).fill(0);
+    const roadTotalLens: number[] = new Array(nRoads).fill(0);
+    const roadCumLens: (Float64Array | null)[] = new Array(nRoads).fill(null);
 
-    for (let rIdx = 0; rIdx < data.roads.length; rIdx++) {
+    const insertSegBox = (buckets: Map<string, SegBox[]>, sb: SegBox) => {
+      const pad = sb.halfW + 7;
+      const x0 = Math.floor((Math.min(sb.ax, sb.bx) - pad) / cellSz);
+      const x1 = Math.floor((Math.max(sb.ax, sb.bx) + pad) / cellSz);
+      const z0 = Math.floor((Math.min(sb.az, sb.bz) - pad) / cellSz);
+      const z1 = Math.floor((Math.max(sb.az, sb.bz) + pad) / cellSz);
+      for (let gx = x0; gx <= x1; gx++) {
+        for (let gz = z0; gz <= z1; gz++) {
+          const k = `${gx},${gz}`;
+          let arr = buckets.get(k);
+          if (!arr) {
+            arr = [];
+            buckets.set(k, arr);
+          }
+          arr.push(sb);
+        }
+      }
+    };
+
+    for (let rIdx = 0; rIdx < nRoads; rIdx++) {
       const road = data.roads[rIdx];
       let w = ROAD_WIDTHS[road.t];
-      if (!w || road.p.length < 2 || road.tu === 1) continue;
+      if (!w || road.p.length < 2) continue;
       const isCar = DRIVABLE_TYPES.has(road.t);
       if (road.l && road.l >= 1 && isCar) {
         w = Math.min(13.5, Math.max(4.4, road.l * 3.25));
@@ -918,37 +976,69 @@ export class ChunkBuilder {
         w = 4.6;
       }
       roadWidthsComputed[rIdx] = w;
-      if (!isCar && road.t !== 'cycleway') continue;
+
+      const cum = new Float64Array(road.p.length);
+      let acc = 0;
+      for (let i = 0; i < road.p.length - 1; i++) {
+        acc += Math.hypot(road.p[i + 1][0] - road.p[i][0], road.p[i + 1][1] - road.p[i][1]);
+        cum[i + 1] = acc;
+      }
+      roadTotalLens[rIdx] = acc;
+      roadCumLens[rIdx] = cum;
+
+      if (road.tu === 1) continue;
+      const isCycOrPed = road.t === 'cycleway' || road.t === 'pedestrian';
+      if (!isCar && !isCycOrPed) continue;
 
       const hw = w * 0.5;
+      const isBr = road.br === 1;
+      const effLy = isBr ? Math.max(1, road.ly || 1) : 0;
+      const prio = roadPriorityOf(road.t);
+      const sLift = surfaceLiftOf(road.t, isCar, road.t === 'cycleway');
+      const targetBuckets = isCar ? carSegBuckets : nonCarSegBuckets;
       for (let i = 0; i < road.p.length - 1; i++) {
         const [ax, az] = road.p[i];
         const [bx, bz] = road.p[i + 1];
-        const sb: SegBox = { roadIdx: rIdx, ax, az, bx, bz, halfW: hw };
-        const x0 = Math.floor((Math.min(ax, bx) - hw - 3) / cellSz);
-        const x1 = Math.floor((Math.max(ax, bx) + hw + 3) / cellSz);
-        const z0 = Math.floor((Math.min(az, bz) - hw - 3) / cellSz);
-        const z1 = Math.floor((Math.max(az, bz) + hw + 3) / cellSz);
-        for (let gx = x0; gx <= x1; gx++) {
-          for (let gz = z0; gz <= z1; gz++) {
-            const k = `${gx},${gz}`;
-            let arr = segBuckets.get(k);
-            if (!arr) { arr = []; segBuckets.set(k, arr); }
-            arr.push(sb);
-          }
-        }
+        const segL = Math.hypot(bx - ax, bz - az);
+        if (segL < 0.1) continue;
+        insertSegBox(targetBuckets, {
+          roadIdx: rIdx,
+          ax,
+          az,
+          bx,
+          bz,
+          ux: (bx - ax) / segL,
+          uz: (bz - az) / segL,
+          len: segL,
+          halfW: hw,
+          prio,
+          surfLift: sLift,
+          isBridge: isBr,
+          effLayer: effLy,
+        });
       }
     }
 
-    const overlapsOtherRoad = (x: number, z: number, ownRoadIdx: number, margin: number): boolean => {
+    const overlapsCarSeg = (
+      x: number,
+      z: number,
+      ownRoadIdx: number,
+      margin: number,
+      bridgeMode: 'any' | 'surface' | 'bridge' = 'any',
+      sameLayerOnly = 0
+    ): boolean => {
       const gx = Math.floor(x / cellSz);
       const gz = Math.floor(z / cellSz);
-      const arr = segBuckets.get(`${gx},${gz}`);
+      const arr = carSegBuckets.get(`${gx},${gz}`);
       if (!arr) return false;
       for (let i = 0; i < arr.length; i++) {
         const s = arr[i];
         if (s.roadIdx === ownRoadIdx) continue;
-        const abx = s.bx - s.ax, abz = s.bz - s.az;
+        if (bridgeMode === 'surface' && s.isBridge) continue;
+        if (bridgeMode === 'bridge' && !s.isBridge) continue;
+        if (sameLayerOnly > 0 && s.effLayer !== sameLayerOnly) continue;
+        const abx = s.bx - s.ax,
+          abz = s.bz - s.az;
         const lenSq = abx * abx + abz * abz;
         let t = 0;
         if (lenSq > 1e-4) {
@@ -961,7 +1051,434 @@ export class ChunkBuilder {
       return false;
     };
 
-    for (let rIdx = 0; rIdx < data.roads.length; rIdx++) {
+    const overlapsNonCarSeg = (x: number, z: number, ownRoadIdx: number, margin: number): boolean => {
+      const gx = Math.floor(x / cellSz);
+      const gz = Math.floor(z / cellSz);
+      const arr = nonCarSegBuckets.get(`${gx},${gz}`);
+      if (!arr) return false;
+      for (let i = 0; i < arr.length; i++) {
+        const s = arr[i];
+        if (s.roadIdx === ownRoadIdx) continue;
+        const abx = s.bx - s.ax,
+          abz = s.bz - s.az;
+        const lenSq = abx * abx + abz * abz;
+        let t = 0;
+        if (lenSq > 1e-4) {
+          t = ((x - s.ax) * abx + (z - s.az) * abz) / lenSq;
+          t = t < 0 ? 0 : t > 1 ? 1 : t;
+        }
+        const d = Math.hypot(x - (s.ax + t * abx), z - (s.az + t * abz));
+        if (d < s.halfW + margin) return true;
+      }
+      return false;
+    };
+
+    const overlapsOtherRoad = (x: number, z: number, ownRoadIdx: number, margin: number): boolean =>
+      overlapsCarSeg(x, z, ownRoadIdx, margin, 'any') ||
+      overlapsNonCarSeg(x, z, ownRoadIdx, margin * 0.8);
+
+    const samplePolylineFrac = (pts: [number, number][], cum: Float64Array, total: number, frac: number): [number, number] => {
+      if (total <= 1e-3 || pts.length < 2) return pts[0];
+      const target = Math.min(total, Math.max(0, total * frac));
+      for (let i = 0; i < pts.length - 1; i++) {
+        if (cum[i + 1] >= target || i === pts.length - 2) {
+          const segL = Math.max(1e-4, cum[i + 1] - cum[i]);
+          const lt = Math.min(1, Math.max(0, (target - cum[i]) / segL));
+          return [
+            pts[i][0] + (pts[i + 1][0] - pts[i][0]) * lt,
+            pts[i][1] + (pts[i + 1][1] - pts[i][1]) * lt,
+          ];
+        }
+      }
+      return pts[pts.length - 1];
+    };
+
+    // 2. Filter duplicate parallel 'footway' ribbons (both surface sidewalks AND duplicate bridge sidewalk beams!)
+    // Real boulevards like La Rambla beachfront are 'pedestrian' (preserved 100%), while streets like
+    // "Rambla de Sant Joan" or "General Weyler" had separate parallel 'footway' ways causing floating tan tiles & triple viaduct beams!
+    const skipRoad = new Uint8Array(nRoads);
+    for (let rIdx = 0; rIdx < nRoads; rIdx++) {
+      const road = data.roads[rIdx];
+      if (!roadWidthsComputed[rIdx] || road.p.length < 2 || road.tu === 1) continue;
+      if (road.t === 'footway') {
+        const cum = roadCumLens[rIdx]!;
+        const tot = roadTotalLens[rIdx];
+        const pA = samplePolylineFrac(road.p, cum, tot, 0.15);
+        const pB = samplePolylineFrac(road.p, cum, tot, 0.50);
+        const pC = samplePolylineFrac(road.p, cum, tot, 0.85);
+        if (road.br === 1) {
+          // Parallel sidewalk on a car bridge overlaps a car bridge at all 3 fractions (standalone perpendicular footbridges do NOT!)
+          if (
+            overlapsCarSeg(pA[0], pA[1], rIdx, 7.8, 'bridge') &&
+            overlapsCarSeg(pB[0], pB[1], rIdx, 7.8, 'bridge') &&
+            overlapsCarSeg(pC[0], pC[1], rIdx, 7.8, 'bridge')
+          ) {
+            skipRoad[rIdx] = 1;
+          }
+        } else {
+          let hits = 0;
+          if (overlapsCarSeg(pA[0], pA[1], rIdx, 3.6, 'surface')) hits++;
+          if (overlapsCarSeg(pB[0], pB[1], rIdx, 3.6, 'surface')) hits++;
+          if (overlapsCarSeg(pC[0], pC[1], rIdx, 3.6, 'surface')) hits++;
+          if (hits >= 2) {
+            skipRoad[rIdx] = 1;
+          }
+        }
+      }
+    }
+
+    // 3. Global 2-Pass Bridge, Multi-Level Overpass (layer>=2), Ramp Merge & Embankment Elevation Solver!
+    // IMPORTANT: Never use unweighted vertex-index smoothing on non-uniform OSM polylines (a 4m intersection node
+    // next to a 100m hillside block would get yanked +1.4m into mid-air!). Surface roads instead sample terrain
+    // directly at every 4m sub-step and table-snap flush across intersecting higher-priority avenues!
+    const vKey = (x: number, z: number) => `${Math.round(x * 2)}_${Math.round(z * 2)}`;
+    const groundRoadNodes = new Set<string>();
+    const groundNodeCount = new Map<string, number>();
+    const bridgeInteriorNodes = new Set<string>();
+    const bridgeNodeCount = new Map<string, number>();
+    const roadGroundY: (Float64Array | null)[] = new Array(nRoads).fill(null);
+
+    for (let rIdx = 0; rIdx < nRoads; rIdx++) {
+      const r = data.roads[rIdx];
+      if (!roadWidthsComputed[rIdx] || r.p.length < 2 || r.tu === 1 || skipRoad[rIdx]) continue;
+      const nPts = r.p.length;
+      const gy = new Float64Array(nPts);
+      for (let i = 0; i < nPts; i++) {
+        gy[i] = elevation.getHeight(r.p[i][0], r.p[i][1]);
+      }
+      roadGroundY[rIdx] = gy;
+
+      if (r.br === 1) {
+        for (let i = 0; i < nPts; i++) {
+          const k = vKey(r.p[i][0], r.p[i][1]);
+          bridgeNodeCount.set(k, (bridgeNodeCount.get(k) || 0) + 1);
+          if (i > 0 && i < nPts - 1) bridgeInteriorNodes.add(k);
+        }
+      } else {
+        for (let i = 0; i < nPts; i++) {
+          const k = vKey(r.p[i][0], r.p[i][1]);
+          groundRoadNodes.add(k);
+          groundNodeCount.set(k, (groundNodeCount.get(k) || 0) + 1);
+        }
+      }
+    }
+
+    const isEffBridge = new Uint8Array(nRoads);
+    const bridgeStartOnGround = new Uint8Array(nRoads);
+    const bridgeEndOnGround = new Uint8Array(nRoads);
+    const abutmentZeroCushionNodes = new Set<string>();
+
+    for (let rIdx = 0; rIdx < nRoads; rIdx++) {
+      const r = data.roads[rIdx];
+      if (!roadWidthsComputed[rIdx] || r.p.length < 2 || r.tu === 1 || skipRoad[rIdx] || r.br !== 1) continue;
+      const k0 = vKey(r.p[0][0], r.p[0][1]);
+      const kN = vKey(r.p[r.p.length - 1][0], r.p[r.p.length - 1][1]);
+      const shared0 = (bridgeNodeCount.get(k0) || 0) > 1;
+      const sharedN = (bridgeNodeCount.get(kN) || 0) > 1;
+      if (roadTotalLens[rIdx] >= 12 || shared0 || sharedN) {
+        isEffBridge[rIdx] = 1;
+        const g0 = groundRoadNodes.has(k0) && !bridgeInteriorNodes.has(k0);
+        const gN = groundRoadNodes.has(kN) && !bridgeInteriorNodes.has(kN);
+        bridgeStartOnGround[rIdx] = g0 ? 1 : 0;
+        bridgeEndOnGround[rIdx] = gN ? 1 : 0;
+        if (g0) abutmentZeroCushionNodes.add(k0);
+        if (gN) abutmentZeroCushionNodes.add(kN);
+      }
+    }
+
+    const sharedBridgeDeckY = new Map<string, number>();
+    const roadBridgeVertY: (Float64Array | null)[] = new Array(nRoads).fill(null);
+    const bridgeMinClearY = new Float64Array(nRoads).fill(-999);
+
+    // Pass 3A: Layer-1 viaducts & ramps (continuous viaducts first so interior merge nodes like [1.8,-183.8] have exact deck Y!)
+    for (let subPass = 0; subPass < 2; subPass++) {
+      for (let rIdx = 0; rIdx < nRoads; rIdx++) {
+        if (!isEffBridge[rIdx]) continue;
+        const r = data.roads[rIdx];
+        const effLy = Math.max(1, r.ly || 1);
+        if (effLy > 1) continue;
+        const g0 = bridgeStartOnGround[rIdx] === 1;
+        const gN = bridgeEndOnGround[rIdx] === 1;
+        if (subPass === 0 && (g0 || gN)) continue;
+        if (subPass === 1 && !g0 && !gN) continue;
+
+        const gy = roadGroundY[rIdx]!;
+        const nPts = r.p.length;
+        const vy = new Float64Array(nPts);
+        const isCar = DRIVABLE_TYPES.has(r.t);
+        const sLift = surfaceLiftOf(r.t, isCar, r.t === 'cycleway');
+        const nomLift = isMotorwayFamily(r.t) ? 1.45 : 3.4;
+
+        if (!g0 && !gN) {
+          for (let i = 0; i < nPts; i++) {
+            const k = vKey(r.p[i][0], r.p[i][1]);
+            const prev = sharedBridgeDeckY.get(k);
+            const y = prev !== undefined ? Math.max(prev, gy[i] + sLift + nomLift) : gy[i] + sLift + nomLift;
+            vy[i] = y;
+            sharedBridgeDeckY.set(k, y);
+          }
+        } else {
+          const k0 = vKey(r.p[0][0], r.p[0][1]);
+          const kN = vKey(r.p[nPts - 1][0], r.p[nPts - 1][1]);
+          const yStart = g0 ? gy[0] + sLift : (sharedBridgeDeckY.get(k0) ?? gy[0] + sLift + nomLift);
+          const yEnd = gN ? gy[nPts - 1] + sLift : (sharedBridgeDeckY.get(kN) ?? gy[nPts - 1] + sLift + nomLift);
+          const cum = roadCumLens[rIdx]!;
+          const tot = Math.max(1, roadTotalLens[rIdx]);
+          for (let i = 0; i < nPts; i++) {
+            const u = cum[i] / tot;
+            if (g0 && gN) {
+              const arch = Math.pow(Math.sin(Math.PI * Math.min(1, Math.max(0, u))), 0.7);
+              vy[i] = Math.max(gy[i] + sLift, yStart + (yEnd - yStart) * u) + nomLift * arch;
+            } else {
+              const sU = 0.35 * u + 0.65 * (u * u * (3 - 2 * u));
+              vy[i] = Math.max(gy[i] + sLift, yStart + (yEnd - yStart) * sU);
+            }
+            const ki = vKey(r.p[i][0], r.p[i][1]);
+            if ((!g0 && i === 0) || (!gN && i === nPts - 1) || (i > 0 && i < nPts - 1)) {
+              sharedBridgeDeckY.set(ki, Math.max(sharedBridgeDeckY.get(ki) ?? -999, vy[i]));
+            }
+          }
+        }
+        roadBridgeVertY[rIdx] = vy;
+      }
+    }
+
+    // Helper to sample max layer-1 bridge deck Y near (x, z) so layer-2+ overpasses clear lower viaducts by >= 3.85m!
+    const sampleLowerBridgeDeckY = (x: number, z: number, maxLayerExclusive: number): number => {
+      let best = -999;
+      const gx0 = Math.floor((x - 18) / cellSz),
+        gx1 = Math.floor((x + 18) / cellSz);
+      const gz0 = Math.floor((z - 18) / cellSz),
+        gz1 = Math.floor((z + 18) / cellSz);
+      for (let gx = gx0; gx <= gx1; gx++) {
+        for (let gz = gz0; gz <= gz1; gz++) {
+          const arr = carSegBuckets.get(`${gx},${gz}`);
+          if (!arr) continue;
+          for (let i = 0; i < arr.length; i++) {
+            const s = arr[i];
+            if (!s.isBridge || s.effLayer >= maxLayerExclusive) continue;
+            const bvy = roadBridgeVertY[s.roadIdx];
+            if (!bvy) continue;
+            const abx = s.bx - s.ax,
+              abz = s.bz - s.az;
+            const lenSq = abx * abx + abz * abz;
+            let t = 0;
+            if (lenSq > 1e-4) {
+              t = ((x - s.ax) * abx + (z - s.az) * abz) / lenSq;
+              t = t < 0 ? 0 : t > 1 ? 1 : t;
+            }
+            const d = Math.hypot(x - (s.ax + t * abx), z - (s.az + t * abz));
+            if (d <= s.halfW + 16) {
+              // Estimate lower bridge deck Y from its solved polyline vertices
+              const rLow = data.roads[s.roadIdx];
+              for (let vi = 0; vi < rLow.p.length - 1; vi++) {
+                if (
+                  Math.abs(rLow.p[vi][0] - s.ax) < 0.05 &&
+                  Math.abs(rLow.p[vi][1] - s.az) < 0.05
+                ) {
+                  const yEst = bvy[vi] + (bvy[vi + 1] - bvy[vi]) * t;
+                  if (yEst > best) best = yEst;
+                  break;
+                }
+              }
+            }
+          }
+        }
+      }
+      return best;
+    };
+
+    // Pass 3B: Layer-2+ overpasses (e.g. Carrer del General Weyler over C-31, Pont del Molinet, Nus de la Trinitat)
+    const elevatedAbutmentY = new Map<string, number>();
+    const ly2Indices: number[] = [];
+    for (let rIdx = 0; rIdx < nRoads; rIdx++) {
+      if (!isEffBridge[rIdx]) continue;
+      const effLy = Math.max(1, data.roads[rIdx].ly || 1);
+      if (effLy >= 2) ly2Indices.push(rIdx);
+    }
+    ly2Indices.sort((a, b) => (data.roads[a].ly || 2) - (data.roads[b].ly || 2));
+
+    // Propagate required overpass clearance across connected layer-2+ bridge chains (e.g. Weyler segments 57 + 371)
+    for (const rIdx of ly2Indices) {
+      const r = data.roads[rIdx];
+      const effLy = Math.max(2, r.ly || 2);
+      const cum = roadCumLens[rIdx]!;
+      const tot = roadTotalLens[rIdx];
+      let maxUnder = -999;
+      for (let s = 0; s <= 6; s++) {
+        const pt = samplePolylineFrac(r.p, cum, tot, s / 6);
+        const uY = sampleLowerBridgeDeckY(pt[0], pt[1], effLy);
+        if (uY > maxUnder) maxUnder = uY;
+      }
+      const fallbackLift = 4.8 + (effLy - 2) * 4.2;
+      const gy = roadGroundY[rIdx]!;
+      let minGround = 9999;
+      for (let i = 0; i < gy.length; i++) if (gy[i] < minGround) minGround = gy[i];
+      bridgeMinClearY[rIdx] =
+        maxUnder > -900 ? maxUnder + 3.95 : minGround + 0.50 + fallbackLift;
+    }
+    // Unify clearance across chained layer-2+ segments sharing an interior bridge node
+    for (let pass = 0; pass < 2; pass++) {
+      const nodeClear = new Map<string, number>();
+      for (const rIdx of ly2Indices) {
+        const r = data.roads[rIdx];
+        for (const pt of r.p) {
+          const k = vKey(pt[0], pt[1]);
+          nodeClear.set(k, Math.max(nodeClear.get(k) ?? -999, bridgeMinClearY[rIdx]));
+        }
+      }
+      for (const rIdx of ly2Indices) {
+        const r = data.roads[rIdx];
+        for (const pt of r.p) {
+          const c = nodeClear.get(vKey(pt[0], pt[1])) ?? -999;
+          if (c > bridgeMinClearY[rIdx]) bridgeMinClearY[rIdx] = c;
+        }
+      }
+    }
+    for (const rIdx of ly2Indices) {
+      const r = data.roads[rIdx];
+      const gy = roadGroundY[rIdx]!;
+      const nPts = r.p.length;
+      const vy = new Float64Array(nPts);
+      const isCar = DRIVABLE_TYPES.has(r.t);
+      const sLift = surfaceLiftOf(r.t, isCar, r.t === 'cycleway');
+      const minClear = bridgeMinClearY[rIdx];
+      for (let i = 0; i < nPts; i++) {
+        const k = vKey(r.p[i][0], r.p[i][1]);
+        const y = Math.max(gy[i] + sLift, minClear, sharedBridgeDeckY.get(k) ?? -999);
+        vy[i] = y;
+        sharedBridgeDeckY.set(k, y);
+        if ((i === 0 && bridgeStartOnGround[rIdx]) || (i === nPts - 1 && bridgeEndOnGround[rIdx])) {
+          if (y > gy[i] + sLift + 0.08) {
+            elevatedAbutmentY.set(k, Math.max(elevatedAbutmentY.get(k) ?? -999, y));
+            abutmentZeroCushionNodes.add(k);
+          }
+        }
+      }
+      roadBridgeVertY[rIdx] = vy;
+    }
+
+    // Pass 3C: Record exact 58m embankment approach lifts ONLY on non-bridge streets meeting an elevated layer-2+ bridge abutment
+    const roadEmbankStart = new Float64Array(nRoads);
+    const roadEmbankEnd = new Float64Array(nRoads);
+    if (elevatedAbutmentY.size > 0) {
+      for (let rIdx = 0; rIdx < nRoads; rIdx++) {
+        const r = data.roads[rIdx];
+        if (!roadGroundY[rIdx] || isEffBridge[rIdx] || r.tu === 1 || skipRoad[rIdx]) continue;
+        const gy = roadGroundY[rIdx]!;
+        const nPts = r.p.length;
+        const isCar = DRIVABLE_TYPES.has(r.t);
+        const sLift = surfaceLiftOf(r.t, isCar, r.t === 'cycleway');
+        const k0 = vKey(r.p[0][0], r.p[0][1]);
+        const kN = vKey(r.p[nPts - 1][0], r.p[nPts - 1][1]);
+        const abut0 = elevatedAbutmentY.get(k0);
+        const abutN = elevatedAbutmentY.get(kN);
+        if (abut0 !== undefined) {
+          roadEmbankStart[rIdx] = Math.max(0, abut0 - sLift - gy[0]);
+        }
+        if (abutN !== undefined) {
+          roadEmbankEnd[rIdx] = Math.max(0, abutN - sLift - gy[nPts - 1]);
+        }
+      }
+    }
+
+    // Transverse Intersection Table Snap: flattens side streets across intersecting higher-priority avenues
+    // so side streets on steep Badalona hills NEVER poke diagonal wedges through main lanes or launch into mid-air!
+    const evalSurfacePointY = (
+      px: number,
+      pz: number,
+      lx: number,
+      lz: number,
+      rx: number,
+      rz: number,
+      txU: number,
+      tzU: number,
+      distAlong: number,
+      totLen: number,
+      ownIdx: number,
+      ownHalfW: number,
+      ownPrio: number,
+      ownLift: number,
+      isCar: boolean,
+      zeroCushWeight: number
+    ): { surfY: number; embLift: number; realG: number } => {
+      const realG = elevation.getHeight(px, pz);
+      // Distance-uniform 10m longitudinal micro-filter strictly clamped to ±8cm of real terrain
+      const hm = elevation.getHeight(px - txU * 5.0, pz - tzU * 5.0);
+      const hp = elevation.getHeight(px + txU * 5.0, pz + tzU * 5.0);
+      const microDelta = Math.max(-0.08, Math.min(0.08, hm * 0.2 + realG * 0.6 + hp * 0.2 - realG));
+
+      const emb0 = roadEmbankStart[ownIdx];
+      const embN = roadEmbankEnd[ownIdx];
+      let embLift = 0;
+      if (emb0 > 0.02) {
+        const f = Math.max(0, 1 - distAlong / 58.0);
+        embLift += emb0 * f * f * (3 - 2 * f);
+      }
+      if (embN > 0.02) {
+        const f = Math.max(0, 1 - (totLen - distAlong) / 58.0);
+        embLift += embN * f * f * (3 - 2 * f);
+      }
+
+      const edgeMax = Math.max(elevation.getHeight(lx, lz), elevation.getHeight(rx, rz));
+      const crossCush = Math.min(0.14, Math.max(0, edgeMax - realG) * 0.35) * zeroCushWeight;
+      let surfY = realG + microDelta * zeroCushWeight + crossCush + embLift + ownLift;
+
+      if (isCar && embLift < 0.12) {
+        const gx = Math.floor(px / cellSz);
+        const gz = Math.floor(pz / cellSz);
+        const arr = carSegBuckets.get(`${gx},${gz}`);
+        if (arr) {
+          let bestW = 0;
+          let targetMainY = surfY;
+          for (let k = 0; k < arr.length; k++) {
+            const s = arr[k];
+            if (s.roadIdx === ownIdx || s.isBridge) continue;
+            const dominates =
+              s.prio > ownPrio ||
+              (s.prio === ownPrio &&
+                (s.halfW > ownHalfW + 0.1 ||
+                  (Math.abs(s.halfW - ownHalfW) <= 0.1 && s.roadIdx < ownIdx)));
+            if (!dominates) continue;
+            // Skip parallel carriageways & collinear continuations; only table-snap transverse/angled intersections!
+            const absDot = Math.abs(txU * s.ux + tzU * s.uz);
+            if (absDot > 0.84) continue;
+
+            const along = (px - s.ax) * s.ux + (pz - s.az) * s.uz;
+            if (along < -1.8 || along > s.len + 1.8) continue;
+            const clAlong = along < 0 ? 0 : along > s.len ? s.len : along;
+            const projX = s.ax + s.ux * clAlong;
+            const projZ = s.az + s.uz * clAlong;
+            const latD = Math.hypot(px - projX, pz - projZ);
+            const blendZone = 5.8;
+            if (latD >= s.halfW + blendZone) continue;
+
+            const u = latD <= s.halfW ? 0 : (latD - s.halfW) / blendZone;
+            const wSnap = 1 - u * u * (3 - 2 * u);
+            if (wSnap > bestW) {
+              bestW = wSnap;
+              // Place side street 4mm beneath main avenue markings inside the intersection table
+              targetMainY = elevation.getHeight(projX, projZ) + s.surfLift - 0.004;
+            }
+          }
+          if (bestW > 0) {
+            surfY = surfY * (1 - bestW) + targetMainY * bestW;
+          }
+        }
+      }
+
+      return { surfY, embLift, realG };
+    };
+
+    // Track car-road junctions & bends to stamp smooth rounded asphalt discs BELOW lane markings
+    const junctionNodes = new Map<
+      string,
+      { x: number; z: number; minY: number; radius: number; deg: number }
+    >();
+    const jNodeKey = (x: number, z: number) => `${Math.round(x)}_${Math.round(z)}`;
+
+    for (let rIdx = 0; rIdx < nRoads; rIdx++) {
+      if (skipRoad[rIdx]) continue;
       const road = data.roads[rIdx];
       const width = roadWidthsComputed[rIdx];
       if (!width || road.p.length < 2) continue;
@@ -969,7 +1486,6 @@ export class ChunkBuilder {
       const isCarRoad = DRIVABLE_TYPES.has(road.t);
       const isBridge = road.br === 1;
       const isTunnel = road.tu === 1;
-      const layer = road.ly || 0;
       const isPedestrian =
         road.t === 'pedestrian' || road.t === 'footway' || road.t === 'steps';
       const isCycleway = road.t === 'cycleway';
@@ -1082,8 +1598,12 @@ export class ChunkBuilder {
       }
 
       const halfW = width * 0.5;
+      const totalRoadLen = roadTotalLens[rIdx];
+      const effBridge = isEffBridge[rIdx] === 1;
+      const effLayer = effBridge ? Math.max(1, road.ly || 1) : 0;
+
       const hasSidewalks =
-        !isBridge &&
+        !effBridge &&
         (road.t === 'primary' ||
           road.t === 'secondary' ||
           road.t === 'tertiary' ||
@@ -1091,26 +1611,41 @@ export class ChunkBuilder {
           road.t === 'unclassified');
       const sidewalkW = road.t === 'primary' || road.t === 'secondary' ? 2.6 : 1.9;
 
-      const bridgeElev = isBridge ? Math.max(1, layer) * 5.2 : 0;
-      // Strict non-overlapping vertical layering:
-      // footway/pedestrian (0.42) < cycleway (0.45) < residential (0.48) < secondary/tertiary (0.50) < primary/motorway (0.52) < crosswalks (0.55)
-      const baseLift = isBridge
-        ? bridgeElev
-        : road.t === 'primary' || road.t === 'motorway' || road.t === 'trunk'
-          ? 0.52
-          : road.t === 'secondary' || road.t === 'tertiary'
-            ? 0.50
-            : isCarRoad
-              ? 0.48
-              : isCycleway
-                ? 0.45
-                : 0.42;
+      const surfaceLift = surfaceLiftOf(road.t, isCarRoad, isCycleway);
+      const baseLift = surfaceLift;
+      const ownPrio = roadPriorityOf(road.t);
 
-      // Compute total road length so bridges smoothly ramp up from 0m at both ends to full viaduct height!
-      let totalRoadLen = 0;
-      if (isBridge) {
-        for (let i = 0; i < road.p.length - 1; i++) {
-          totalRoadLen += Math.hypot(road.p[i + 1][0] - road.p[i][0], road.p[i + 1][1] - road.p[i][1]);
+      const nPts = road.p.length;
+      const smoothVertY = roadGroundY[rIdx]!;
+      const solvedBridgeY = roadBridgeVertY[rIdx];
+      const isMwFam = isMotorwayFamily(road.t);
+      const bridgeNomLift = effLayer >= 2 ? 4.8 + (effLayer - 2) * 4.2 : isMwFam ? 1.45 : 3.4;
+
+      // Register surface car-road vertices into junctionNodes (placed 14mm BELOW road markings!)
+      if (isCarRoad && !effBridge) {
+        const cum = roadCumLens[rIdx]!;
+        for (let i = 0; i < nPts; i++) {
+          const [jx, jz] = road.p[i];
+          const jk = jNodeKey(jx, jz);
+          let emb = 0;
+          if (roadEmbankStart[rIdx] > 0.02) {
+            const f = Math.max(0, 1 - cum[i] / 58.0);
+            emb += roadEmbankStart[rIdx] * f * f * (3 - 2 * f);
+          }
+          if (roadEmbankEnd[rIdx] > 0.02) {
+            const f = Math.max(0, 1 - (totalRoadLen - cum[i]) / 58.0);
+            emb += roadEmbankEnd[rIdx] * f * f * (3 - 2 * f);
+          }
+          const jy = smoothVertY[i] + emb + surfaceLift;
+          const prev = junctionNodes.get(jk);
+          const degInc = i === 0 || i === nPts - 1 ? 1 : 2;
+          if (!prev) {
+            junctionNodes.set(jk, { x: jx, z: jz, minY: jy, radius: halfW, deg: degInc });
+          } else {
+            prev.deg += degInc;
+            if (halfW > prev.radius) prev.radius = halfW;
+            if (jy < prev.minY) prev.minY = jy;
+          }
         }
       }
 
@@ -1127,7 +1662,8 @@ export class ChunkBuilder {
           namedSegments.push({ ax, az, bx, bz, name: road.n, type: road.t, width, length: segLen });
         }
 
-        const steps = Math.max(1, Math.ceil(segLen / 7));
+        // Fine 4m longitudinal steps so roads follow curved Badalona hills & intersection tables with zero floating chords!
+        const steps = Math.max(1, Math.ceil(segLen / 4.2));
         const px = (-dz / segLen) * halfW;
         const pz = (dx / segLen) * halfW;
         const nxUnit = -dz / segLen;
@@ -1172,25 +1708,77 @@ export class ChunkBuilder {
           );
         }
 
-        // Raised 3D Sidewalks (+18cm ABOVE asphalt!) trimmed back from intersections so they NEVER cross roads!
-        const trimDist = Math.min(segLen * 0.22, halfW + 1.4);
-        const canPlaceSidewalk = hasSidewalks && segLen > trimDist * 2 + 2.5;
+        // Raised 3D Sidewalks (+12cm ABOVE asphalt!) evaluated across the WHOLE block so we NEVER emit
+        // chopped 5m "postage-stamp" floating white squares next to bike lanes, medians, or intersections!
+        const trimDist = Math.min(segLen * 0.22, halfW + 1.5);
+        const swSpanLen = segLen - trimDist * 2;
+        const canPlaceSidewalk = hasSidewalks && swSpanLen >= 11.5;
         const swMinT = canPlaceSidewalk ? trimDist / segLen : 1;
         const swMaxT = canPlaceSidewalk ? 1 - trimDist / segLen : 0;
 
-        // Place authentic Catalan benches, trash bins (papeleras), and recycling containers ON the raised sidewalk!
-        if (canPlaceSidewalk && segLen >= 22) {
+        let allowLeftSW = false;
+        let allowRightSW = false;
+        if (canPlaceSidewalk) {
+          allowLeftSW = true;
+          allowRightSW = true;
+          const sampleQs = [0.04, 0.27, 0.50, 0.73, 0.96];
+          for (let qi = 0; qi < sampleQs.length; qi++) {
+            const qt = swMinT + (swMaxT - swMinT) * sampleQs[qi];
+            const qx = ax + dx * qt;
+            const qz = az + dz * qt;
+            if (allowLeftSW) {
+              const lMidX = qx + px + nxUnit * (sidewalkW * 0.5);
+              const lMidZ = qz + pz + nzUnit * (sidewalkW * 0.5);
+              const lOutX = qx + px + nxUnit * sidewalkW;
+              const lOutZ = qz + pz + nzUnit * sidewalkW;
+              if (
+                overlapsCarSeg(lMidX, lMidZ, rIdx, sidewalkW * 0.65, 'any') ||
+                overlapsCarSeg(lOutX, lOutZ, rIdx, 0.9, 'any') ||
+                overlapsNonCarSeg(lMidX, lMidZ, rIdx, sidewalkW * 0.55) ||
+                overlapsNonCarSeg(lOutX, lOutZ, rIdx, 0.65)
+              ) {
+                allowLeftSW = false;
+              }
+            }
+            if (allowRightSW) {
+              const rMidX = qx - px - nxUnit * (sidewalkW * 0.5);
+              const rMidZ = qz - pz - nzUnit * (sidewalkW * 0.5);
+              const rOutX = qx - px - nxUnit * sidewalkW;
+              const rOutZ = qz - pz - nzUnit * sidewalkW;
+              if (
+                overlapsCarSeg(rMidX, rMidZ, rIdx, sidewalkW * 0.65, 'any') ||
+                overlapsCarSeg(rOutX, rOutZ, rIdx, 0.9, 'any') ||
+                overlapsNonCarSeg(rMidX, rMidZ, rIdx, sidewalkW * 0.55) ||
+                overlapsNonCarSeg(rOutX, rOutZ, rIdx, 0.65)
+              ) {
+                allowRightSW = false;
+              }
+            }
+          }
+        }
+
+        // Place authentic Catalan benches, trash bins (papeleras), and recycling containers ON verified raised sidewalks!
+        if ((allowLeftSW || allowRightSW) && segLen >= 22) {
           const midX = (ax + bx) * 0.5;
           const midZ = (az + bz) * 0.5;
+          const midG = (smoothVertY[i] + smoothVertY[i + 1]) * 0.5;
           const baseM = Math.max(
-            elevation.getHeight(midX, midZ),
+            midG,
             elevation.getHeight(midX + px, midZ + pz),
             elevation.getHeight(midX - px, midZ - pz)
           );
-          const swTopY = baseM + baseLift + 0.18;
+          const swTopY = baseM + baseLift + 0.14;
+          const prefSide = i % 2 === 0 ? 1 : -1;
+          const side =
+            prefSide === 1
+              ? allowLeftSW
+                ? 1
+                : -1
+              : allowRightSW
+                ? -1
+                : 1;
 
           if (benchTransforms.length < 65) {
-            const side = i % 2 === 0 ? 1 : -1;
             const bDist = halfW + sidewalkW * 0.58;
             const bxPos = midX + nxUnit * bDist * side;
             const bzPos = midZ + nzUnit * bDist * side;
@@ -1205,18 +1793,17 @@ export class ChunkBuilder {
               }
             }
           }
-          if (segLen >= 38 && containerBays.length < 18 && i % 3 === 1) {
-            const side = -1;
+          if (allowRightSW && segLen >= 38 && containerBays.length < 18 && i % 3 === 1) {
             const cDist = halfW + 0.85;
-            const cxPos = ax + dx * 0.32 + nxUnit * cDist * side;
-            const czPos = az + dz * 0.32 + nzUnit * cDist * side;
+            const cxPos = ax + dx * 0.32 - nxUnit * cDist;
+            const czPos = az + dz * 0.32 - nzUnit * cDist;
             if (!overlapsOtherRoad(cxPos, czPos, rIdx, 1.6)) {
               const cy = elevation.getHeight(cxPos, czPos) + baseLift + 0.12;
               containerBays.push([cxPos, cy, czPos, segHeading]);
             }
           }
           // Parallel-parked cars tucked along curb edge (only where clear of adjacent lanes!)
-          if (width >= 6.4 && segLen >= 26 && parkedCars.length < 38) {
+          if (allowRightSW && width >= 6.4 && segLen >= 26 && parkedCars.length < 38) {
             const pDist = halfW - 1.15;
             const pxPos = ax + dx * 0.65 - nxUnit * pDist;
             const pzPos = az + dz * 0.65 - nzUnit * pDist;
@@ -1227,13 +1814,47 @@ export class ChunkBuilder {
           }
         }
 
-        // Blue overhead highway gantries on C-31 & B-20 motorways!
-        if ((road.t === 'motorway' || road.t === 'trunk') && segLen >= 30 && i === 0 && gantryPositions.length < 4) {
+        // Blue overhead highway gantries on C-31, B-20 (Ronda de Dalt) & B-10 (Ronda Litoral) — evenly spaced every ~160m!
+        const midSegIdx = Math.floor((road.p.length - 1) * 0.5);
+        if ((road.t === 'motorway' || road.t === 'trunk') && segLen >= 10 && i === midSegIdx && gantryPositions.length < 10) {
           const mx = (ax + bx) * 0.5;
           const mz = (az + bz) * 0.5;
-          const my = elevation.getHeight(mx, mz) + baseLift;
-          gantryPositions.push([mx, my, mz, segHeading, width + 1.5]);
+          const tooClose = gantryPositions.some((g) => (g.x - mx) ** 2 + (g.z - mz) ** 2 < 155 * 155);
+          if (!tooClose) {
+            const my =
+              effBridge && solvedBridgeY
+                ? (solvedBridgeY[i] + solvedBridgeY[i + 1]) * 0.5
+                : (smoothVertY[i] + smoothVertY[i + 1]) * 0.5 + surfaceLift;
+            const rName = (road.n || '').toLowerCase();
+            let route: 'C31' | 'B20' | 'B10' = 'C31';
+            if (
+              rName.includes('b-10') ||
+              rName.includes('litoral') ||
+              (!rName.includes('c-31') && !rName.includes('b-20') && mx < -450 && mz > 1350)
+            ) {
+              route = 'B10';
+            } else if (
+              rName.includes('b-20') ||
+              rName.includes('ronda de dalt') ||
+              rName.includes('pota') ||
+              (!rName.includes('c-31') && !rName.includes('maresme') && (mx < -1000 || (mz < -1200 && mx < 2200)))
+            ) {
+              route = 'B20';
+            }
+            // Northeast (+X, -Z) goes toward Badalona/Montgat/Mataró; Southwest (-X, +Z) goes toward Sant Adrià/Barcelona!
+            const goingNE = dx - dz > 0;
+            gantryPositions.push({ x: mx, y: my, z: mz, heading: segHeading, width: width + 1.5, route, goingNE });
+          }
         }
+
+        const kSegStart = vKey(ax, az);
+        const kSegEnd = vKey(bx, bz);
+        const startZeroCush =
+          abutmentZeroCushionNodes.has(kSegStart) || (groundNodeCount.get(kSegStart) || 0) > 1;
+        const endZeroCush =
+          abutmentZeroCushionNodes.has(kSegEnd) || (groundNodeCount.get(kSegEnd) || 0) > 1;
+        const txUnit = dx / segLen;
+        const tzUnit = dz / segLen;
 
         for (let s = 0; s < steps; s++) {
           const t0 = s / steps;
@@ -1248,28 +1869,69 @@ export class ChunkBuilder {
           const l1x = x1 + px, l1z = z1 + pz;
           const r1x = x1 - px, r1z = z1 - pz;
 
-          const g0 = elevation.getHeight(x0, z0);
-          const g1 = elevation.getHeight(x1, z1);
-          const base0 = Math.max(g0, elevation.getHeight(l0x, l0z), elevation.getHeight(r0x, r0z));
-          const base1 = Math.max(g1, elevation.getHeight(l1x, l1z), elevation.getHeight(r1x, r1z));
+          const dist0 = accumLen + segLen * t0;
+          const dist1 = accumLen + segLen * t1;
+          const cushScale0 =
+            (startZeroCush ? Math.min(1, (segLen * t0) / 5.0) : 1) *
+            (endZeroCush ? Math.min(1, (segLen * (1 - t0)) / 5.0) : 1);
+          const cushScale1 =
+            (startZeroCush ? Math.min(1, (segLen * t1) / 5.0) : 1) *
+            (endZeroCush ? Math.min(1, (segLen * (1 - t1)) / 5.0) : 1);
 
-          // Smooth bridge approach ramps so cars can drive onto & off every 3D bridge/viaduct!
-          let lift0 = baseLift;
-          let lift1 = baseLift;
-          if (isBridge && totalRoadLen > 8) {
-            const u0 = (accumLen + segLen * t0) / totalRoadLen;
-            const u1 = (accumLen + segLen * t1) / totalRoadLen;
-            const ramp0 = Math.min(1, Math.min(u0, 1 - u0) / 0.22);
-            const ramp1 = Math.min(1, Math.min(u1, 1 - u1) / 0.22);
-            const smooth0 = ramp0 * ramp0 * (3 - 2 * ramp0);
-            const smooth1 = ramp1 * ramp1 * (3 - 2 * ramp1);
-            lift0 = 0.52 + (baseLift - 0.52) * smooth0;
-            lift1 = 0.52 + (baseLift - 0.52) * smooth1;
+          let yl0 = 0;
+          let yl1 = 0;
+          let realG0 = 0;
+          let realG1 = 0;
+          let emb0 = 0;
+          let emb1 = 0;
+
+          if (effBridge && solvedBridgeY && totalRoadLen > 0.5) {
+            realG0 = elevation.getHeight(x0, z0);
+            realG1 = elevation.getHeight(x1, z1);
+            const gStart = bridgeStartOnGround[rIdx] === 1;
+            const gEnd = bridgeEndOnGround[rIdx] === 1;
+            const evalBridgeSubY = (segT: number, locG: number) => {
+              const linV = solvedBridgeY[i] + (solvedBridgeY[i + 1] - solvedBridgeY[i]) * segT;
+              if (effLayer >= 2) {
+                return Math.max(linV, locG + surfaceLift, bridgeMinClearY[rIdx]);
+              }
+              const u = Math.min(1, Math.max(0, (accumLen + segLen * segT) / totalRoadLen));
+              if (!gStart && !gEnd) {
+                return Math.max(linV, locG + surfaceLift + bridgeNomLift * 0.85);
+              }
+              if (gStart && gEnd && nPts === 2) {
+                const arch = Math.pow(Math.sin(Math.PI * u), 0.7);
+                return Math.max(locG + surfaceLift, linV) + bridgeNomLift * arch;
+              }
+              if (gStart !== gEnd && nPts === 2) {
+                const sU = 0.35 * u + 0.65 * (u * u * (3 - 2 * u));
+                return Math.max(
+                  locG + surfaceLift,
+                  solvedBridgeY[0] + (solvedBridgeY[nPts - 1] - solvedBridgeY[0]) * sU
+                );
+              }
+              return Math.max(locG + surfaceLift, linV);
+            };
+            yl0 = evalBridgeSubY(t0, realG0);
+            yl1 = evalBridgeSubY(t1, realG1);
+          } else {
+            const ev0 = evalSurfacePointY(
+              x0, z0, l0x, l0z, r0x, r0z, txUnit, tzUnit,
+              dist0, totalRoadLen, rIdx, halfW, ownPrio, surfaceLift, isCarRoad, cushScale0
+            );
+            const ev1 = evalSurfacePointY(
+              x1, z1, l1x, l1z, r1x, r1z, txUnit, tzUnit,
+              dist1, totalRoadLen, rIdx, halfW, ownPrio, surfaceLift, isCarRoad, cushScale1
+            );
+            yl0 = ev0.surfY;
+            yl1 = ev1.surfY;
+            realG0 = ev0.realG;
+            realG1 = ev1.realG;
+            emb0 = ev0.embLift;
+            emb1 = ev1.embLift;
           }
 
-          const yl0 = isBridge ? g0 + lift0 : base0 + baseLift;
           const yr0 = yl0;
-          const yl1 = isBridge ? g1 + lift1 : base1 + baseLift;
           const yr1 = yl1;
 
           // Sharper UV repeat (8m per tile on asphalt -> crisp markings & grain!)
@@ -1279,16 +1941,33 @@ export class ChunkBuilder {
 
           // Upward-facing (+Y) road deck quad (bridges go into dedicated raycastable bridgeDeckBuf!)
           pushQuad(
-            isBridge ? bridgeDeckBuf : targetBuf,
+            effBridge ? bridgeDeckBuf : targetBuf,
             r0x, yr0, r0z, l0x, yl0, l0z, l1x, yl1, l1z, r1x, yr1, r1z,
             0, 1, 0, 0, v0, 1, v1
           );
 
-          // Physically RAISED 3D Sidewalks (+0.12m ABOVE asphalt) ONLY where completely clear of
-          // parallel lanes, bike lanes, and perpendicular intersections!
-          if (canPlaceSidewalk && t1 > swMinT && t0 < swMaxT) {
+          // Retaining embankment side skirts STRICTLY ONLY on layer-2+ bridge approach embankments!
+          if (!effBridge && (emb0 > 0.30 || emb1 > 0.30)) {
+            const bot0 = Math.min(yl0 - 0.1, realG0 - 0.2);
+            const bot1 = Math.min(yl1 - 0.1, realG1 - 0.2);
+            pushQuad(
+              structureBuf,
+              l0x, bot0, l0z, l1x, bot1, l1z, l1x, yl1 + 0.18, l1z, l0x, yl0 + 0.18, l0z,
+              nxUnit, 0, nzUnit, 0, 0, 1, 1
+            );
+            pushQuad(
+              structureBuf,
+              r1x, bot1, r1z, r0x, bot0, r0z, r0x, yr0 + 0.18, r0z, r1x, yr1 + 0.18, r1z,
+              -nxUnit, 0, -nzUnit, 0, 0, 1, 1
+            );
+          }
+
+          // Physically RAISED 3D Sidewalks (+0.12m ABOVE asphalt) emitted as continuous, solidly-grounded urban blocks!
+          if ((allowLeftSW || allowRightSW) && t1 > swMinT && t0 < swMaxT) {
             const ct0 = Math.max(t0, swMinT);
             const ct1 = Math.min(t1, swMaxT);
+            const isFirstCap = t0 <= swMinT && t1 > swMinT;
+            const isLastCap = t0 < swMaxT && t1 >= swMaxT;
             const sx0 = ax + dx * ct0, sz0 = az + dz * ct0;
             const sx1 = ax + dx * ct1, sz1 = az + dz * ct1;
 
@@ -1302,21 +1981,19 @@ export class ChunkBuilder {
             const srOut0x = srIn0x - nxUnit * sidewalkW, srOut0z = srIn0z - nzUnit * sidewalkW;
             const srOut1x = srIn1x - nxUnit * sidewalkW, srOut1z = srIn1z - nzUnit * sidewalkW;
 
-            const roadY0 = base0 + baseLift;
-            const roadY1 = base1 + baseLift;
+            const subSpan = Math.max(1e-4, t1 - t0);
+            const f0 = (ct0 - t0) / subSpan;
+            const f1 = (ct1 - t0) / subSpan;
+            const roadY0 = yl0 + (yl1 - yl0) * f0;
+            const roadY1 = yl0 + (yl1 - yl0) * f1;
             const swY0 = roadY0 + 0.12;
             const swY1 = roadY1 + 0.12;
             const swV0 = (accumLen + segLen * ct0) / 3.2;
             const swV1 = (accumLen + segLen * ct1) / 3.2;
 
-            // Check left sidewalk midpoint & endpoints against ALL other roads/cycleways
-            const lMidX = (slIn0x + slOut1x) * 0.5;
-            const lMidZ = (slIn0z + slOut1z) * 0.5;
-            if (
-              !overlapsOtherRoad(lMidX, lMidZ, rIdx, sidewalkW * 0.65) &&
-              !overlapsOtherRoad(slOut0x, slOut0z, rIdx, 0.8) &&
-              !overlapsOtherRoad(slOut1x, slOut1z, rIdx, 0.8)
-            ) {
+            if (allowLeftSW) {
+              const lBot0 = Math.min(roadY0 - 0.35, elevation.getHeight(slOut0x, slOut0z) - 0.30);
+              const lBot1 = Math.min(roadY1 - 0.35, elevation.getHeight(slOut1x, slOut1z) - 0.30);
               pushQuad(
                 sidewalkBuf,
                 slIn0x, swY0, slIn0z, slOut0x, swY0, slOut0z, slOut1x, swY1, slOut1z, slIn1x, swY1, slIn1z,
@@ -1329,19 +2006,28 @@ export class ChunkBuilder {
               );
               pushQuad(
                 curbBuf,
-                slOut0x, base0 + 0.12, slOut0z, slOut1x, base1 + 0.12, slOut1z, slOut1x, swY1, slOut1z, slOut0x, swY0, slOut0z,
+                slOut0x, lBot0, slOut0z, slOut1x, lBot1, slOut1z, slOut1x, swY1, slOut1z, slOut0x, swY0, slOut0z,
                 nxUnit, 0, nzUnit, 0, 0, 1, 1
               );
+              if (isFirstCap) {
+                pushQuad(
+                  curbBuf,
+                  slIn0x, roadY0, slIn0z, slOut0x, lBot0, slOut0z, slOut0x, swY0, slOut0z, slIn0x, swY0, slIn0z,
+                  -txUnit, 0, -tzUnit, 0, 0, 1, 1
+                );
+              }
+              if (isLastCap) {
+                pushQuad(
+                  curbBuf,
+                  slOut1x, lBot1, slOut1z, slIn1x, roadY1, slIn1z, slIn1x, swY1, slIn1z, slOut1x, swY1, slOut1z,
+                  txUnit, 0, tzUnit, 0, 0, 1, 1
+                );
+              }
             }
 
-            // Check right sidewalk midpoint & endpoints against ALL other roads/cycleways
-            const rMidX = (srIn0x + srOut1x) * 0.5;
-            const rMidZ = (srIn0z + srOut1z) * 0.5;
-            if (
-              !overlapsOtherRoad(rMidX, rMidZ, rIdx, sidewalkW * 0.65) &&
-              !overlapsOtherRoad(srOut0x, srOut0z, rIdx, 0.8) &&
-              !overlapsOtherRoad(srOut1x, srOut1z, rIdx, 0.8)
-            ) {
+            if (allowRightSW) {
+              const rBot0 = Math.min(roadY0 - 0.35, elevation.getHeight(srOut0x, srOut0z) - 0.30);
+              const rBot1 = Math.min(roadY1 - 0.35, elevation.getHeight(srOut1x, srOut1z) - 0.30);
               pushQuad(
                 sidewalkBuf,
                 srOut0x, swY0, srOut0z, srIn0x, swY0, srIn0z, srIn1x, swY1, srIn1z, srOut1x, swY1, srOut1z,
@@ -1354,42 +2040,106 @@ export class ChunkBuilder {
               );
               pushQuad(
                 curbBuf,
-                srOut1x, base1 + 0.12, srOut1z, srOut0x, base0 + 0.12, srOut0z, srOut0x, swY0, srOut0z, srOut1x, swY1, srOut1z,
+                srOut1x, rBot1, srOut1z, srOut0x, rBot0, srOut0z, srOut0x, swY0, srOut0z, srOut1x, swY1, srOut1z,
                 -nxUnit, 0, -nzUnit, 0, 0, 1, 1
               );
+              if (isFirstCap) {
+                pushQuad(
+                  curbBuf,
+                  srOut0x, rBot0, srOut0z, srIn0x, roadY0, srIn0z, srIn0x, swY0, srIn0z, srOut0x, swY0, srOut0z,
+                  -txUnit, 0, -tzUnit, 0, 0, 1, 1
+                );
+              }
+              if (isLastCap) {
+                pushQuad(
+                  curbBuf,
+                  srIn1x, roadY1, srIn1z, srOut1x, rBot1, srOut1z, srOut1x, swY1, srOut1z, srIn1x, swY1, srIn1z,
+                  txUnit, 0, tzUnit, 0, 0, 1, 1
+                );
+              }
             }
           }
 
-          if (isBridge) {
-            const guardH = 1.05;
-            const deckThick = 0.85;
-            pushQuad(
-              structureBuf,
-              l0x, yl0 - deckThick, l0z, l1x, yl1 - deckThick, l1z, l1x, yl1 + guardH, l1z, l0x, yl0 + guardH, l0z,
-              nxUnit, 0, nzUnit, 0, 0, 1, 1
+          if (effBridge) {
+            const maxGuardH = isMwFam ? 0.78 : 0.88;
+            const maxDeckThick = isMwFam ? 0.58 : 0.68;
+            const clr0 = Math.max(0, yl0 - (realG0 + surfaceLift));
+            const clr1 = Math.max(0, yl1 - (realG1 + surfaceLift));
+            const tap0 = Math.min(1, clr0 / 1.1);
+            const tap1 = Math.min(1, clr1 / 1.1);
+            const guardH0 = 0.10 + (maxGuardH - 0.10) * tap0;
+            const guardH1 = 0.10 + (maxGuardH - 0.10) * tap1;
+            const deckThick0 = 0.06 + (maxDeckThick - 0.06) * tap0;
+            const deckThick1 = 0.06 + (maxDeckThick - 0.06) * tap1;
+
+            // Open inner parapet wall at highway merge gores where two bridge decks at the same layer overlap!
+            const leftEdgeClear = !overlapsCarSeg(
+              (l0x + l1x) * 0.5,
+              (l0z + l1z) * 0.5,
+              rIdx,
+              0.3,
+              'bridge',
+              effLayer
             );
-            pushQuad(
-              structureBuf,
-              r1x, yr1 - deckThick, r1z, r0x, yr0 - deckThick, r0z, r0x, yr0 + guardH, r0z, r1x, yr1 + guardH, r1z,
-              -nxUnit, 0, -nzUnit, 0, 0, 1, 1
+            const rightEdgeClear = !overlapsCarSeg(
+              (r0x + r1x) * 0.5,
+              (r0z + r1z) * 0.5,
+              rIdx,
+              0.3,
+              'bridge',
+              effLayer
             );
+            if (leftEdgeClear) {
+              pushQuad(
+                structureBuf,
+                l0x, yl0 - deckThick0, l0z, l1x, yl1 - deckThick1, l1z, l1x, yl1 + guardH1, l1z, l0x, yl0 + guardH0, l0z,
+                nxUnit, 0, nzUnit, 0, 0, 1, 1
+              );
+            }
+            if (rightEdgeClear) {
+              pushQuad(
+                structureBuf,
+                r1x, yr1 - deckThick1, r1z, r0x, yr0 - deckThick0, r0z, r0x, yr0 + guardH0, r0z, r1x, yr1 + guardH1, r1z,
+                -nxUnit, 0, -nzUnit, 0, 0, 1, 1
+              );
+            }
             pushQuad(
               structureBuf,
-              r0x, yr0 - deckThick, r0z, l0x, yl0 - deckThick, l0z, l1x, yl1 - deckThick, l1z, r1x, yr1 - deckThick, r1z,
+              r0x, yr0 - deckThick0, r0z, l0x, yl0 - deckThick0, l0z, l1x, yl1 - deckThick1, l1z, r1x, yr1 - deckThick1, r1z,
               0, -1, 0, 0, 0, 1, 1
             );
             if (s === 0 && pillarPositions.length < 60) {
               const mx = (x0 + x1) * 0.5;
               const mz = (z0 + z1) * 0.5;
               const groundY = elevation.getHeight(mx, mz);
-              const deckY = (yl0 + yl1) * 0.5 - deckThick;
-              if (deckY - groundY > 1.5) {
+              const deckY = (yl0 + yl1) * 0.5 - (deckThick0 + deckThick1) * 0.5;
+              if (deckY - groundY > 1.3 && !overlapsCarSeg(mx, mz, rIdx, 1.2, 'any')) {
                 pillarPositions.push({ x: mx, y: groundY, z: mz, h: deckY - groundY });
               }
             }
           }
         }
         accumLen += segLen;
+      }
+    }
+
+    // Stamp seamless 12-sided rounded asphalt underlay discs 14mm BELOW road markings at bends & intersections
+    // (closes all outer V-notches between angled road quads while NEVER blotting out arrows, dashes, or blue lines!)
+    const jSides = 12;
+    for (const jn of junctionNodes.values()) {
+      if (jn.deg < 2 || jn.radius < 2.0) continue;
+      const r = jn.radius * 0.99;
+      const jy = jn.minY - 0.014;
+      for (let s = 0; s < jSides; s++) {
+        const a0 = (s / jSides) * Math.PI * 2;
+        const a1 = ((s + 1) / jSides) * Math.PI * 2;
+        const x0 = jn.x + Math.cos(a0) * r;
+        const z0 = jn.z + Math.sin(a0) * r;
+        const x1 = jn.x + Math.cos(a1) * r;
+        const z1 = jn.z + Math.sin(a1) * r;
+        junctionUnderlayBuf.pos.push(jn.x, jy, jn.z, x1, jy, z1, x0, jy, z0);
+        junctionUnderlayBuf.norm.push(0, 1, 0, 0, 1, 0, 0, 1, 0);
+        junctionUnderlayBuf.uv.push(0.5, 0.5, 0.5, 0.5, 0.5, 0.5);
       }
     }
 
@@ -1404,6 +2154,7 @@ export class ChunkBuilder {
 
     // Mark all actual road, sidewalk & pedestrian meshes as raycastable drivableSurfaces
     // so all 4 tires sit 100% flush on the EXACT rendered asphalt/sidewalk surface (never sinking on cross-slopes!)
+    addMesh(junctionUnderlayBuf, mats.asphaltPlain, false, true);
     addMesh(asphaltBuf, mats.asphalt, false, true);
     addMesh(asphaltOneWayBuf, mats.asphaltOneWay, false, true);
     addMesh(asphaltMultiBuf, mats.asphaltMulti, false, true);
@@ -1612,20 +2363,42 @@ export class ChunkBuilder {
       }
     }
 
-    // Overhead Blue Highway Sign Gantries on C-31 & B-20 (pòrtics d'autopista)
-    for (const [gx, gy, gz, heading, spanW] of gantryPositions) {
+    // Overhead Blue Highway Sign Gantries on C-31 & B-20 (geographically accurate route & direction!)
+    for (const gp of gantryPositions) {
       const gantry = new THREE.Group();
-      gantry.position.set(gx, gy, gz);
-      gantry.rotation.y = heading;
+      gantry.position.set(gp.x, gp.y, gp.z);
+      gantry.rotation.y = gp.heading;
       const postGeo = new THREE.CylinderGeometry(0.18, 0.22, 6.4, 6);
       const leftP = new THREE.Mesh(postGeo, mats.catenaryPole);
-      leftP.position.set(-spanW * 0.5, 3.2, 0);
+      leftP.position.set(-gp.width * 0.5, 3.2, 0);
       const rightP = new THREE.Mesh(postGeo, mats.catenaryPole);
-      rightP.position.set(spanW * 0.5, 3.2, 0);
-      const beam = new THREE.Mesh(new THREE.BoxGeometry(spanW + 0.4, 0.35, 0.35), mats.catenaryPole);
+      rightP.position.set(gp.width * 0.5, 3.2, 0);
+      const beam = new THREE.Mesh(new THREE.BoxGeometry(gp.width + 0.4, 0.35, 0.35), mats.catenaryPole);
       beam.position.set(0, 6.3, 0);
-      const board = new THREE.Mesh(new THREE.BoxGeometry(spanW * 0.62, 1.75, 0.16), mats.highwaySignBlue);
-      board.position.set(0, 6.1, 0.22);
+      const faceMat =
+        gp.route === 'B10'
+          ? gp.goingNE
+            ? mats.gantryB10Besos
+            : mats.gantryB10Bcn
+          : gp.route === 'B20'
+            ? gp.goingNE
+              ? mats.gantryB20Mataro
+              : mats.gantryB20Bcn
+            : gp.goingNE
+              ? mats.gantryC31Mataro
+              : mats.gantryC31Bcn;
+      // Single-sided motorway gantry: printed front face (+Z) toward oncoming traffic, metallic grey back (-Z)
+      const boardMats = [
+        mats.highwaySignBlue,
+        mats.highwaySignBlue,
+        mats.highwaySignBlue,
+        mats.highwaySignBlue,
+        faceMat,
+        mats.catenaryPole,
+      ];
+      const boardW = Math.min(7.2, Math.max(4.6, gp.width * 0.62));
+      const board = new THREE.Mesh(new THREE.BoxGeometry(boardW, 1.65, 0.16), boardMats);
+      board.position.set(0, 6.2, 0.20);
       gantry.add(leftP, rightP, beam, board);
       group.add(gantry);
     }
@@ -1745,15 +2518,104 @@ export class ChunkBuilder {
     group: THREE.Group
   ) {
     if (data.trees.length === 0) return;
+
+    // Build fast 24m spatial grid of surface car-road lanes so street trees NEVER sprout inside asphalt lanes!
+    interface TreeRoadSeg {
+      ax: number;
+      az: number;
+      bx: number;
+      bz: number;
+      halfW: number;
+    }
+    const trGrid = new Map<string, TreeRoadSeg[]>();
+    for (const r of data.roads) {
+      if (r.tu === 1 || r.br === 1 || !DRIVABLE_TYPES.has(r.t) || r.p.length < 2) continue;
+      let w = ROAD_WIDTHS[r.t] || 6.0;
+      if (r.l && r.l >= 1) w = Math.min(13.5, Math.max(4.4, r.l * 3.25));
+      else if (r.o === 1 && (r.t === 'residential' || r.t === 'unclassified')) w = 4.6;
+      const hw = w * 0.5;
+      for (let i = 0; i < r.p.length - 1; i++) {
+        const [ax, az] = r.p[i];
+        const [bx, bz] = r.p[i + 1];
+        const pad = hw + 2.5;
+        const x0 = Math.floor((Math.min(ax, bx) - pad) / 24);
+        const x1 = Math.floor((Math.max(ax, bx) + pad) / 24);
+        const z0 = Math.floor((Math.min(az, bz) - pad) / 24);
+        const z1 = Math.floor((Math.max(az, bz) + pad) / 24);
+        const seg: TreeRoadSeg = { ax, az, bx, bz, halfW: hw };
+        for (let gx = x0; gx <= x1; gx++) {
+          for (let gz = z0; gz <= z1; gz++) {
+            const k = `${gx},${gz}`;
+            let list = trGrid.get(k);
+            if (!list) {
+              list = [];
+              trGrid.set(k, list);
+            }
+            list.push(seg);
+          }
+        }
+      }
+    }
+
+    const nudgeTreeOffRoad = (tx: number, tz: number): [number, number] | null => {
+      let x = tx,
+        z = tz;
+      const list = trGrid.get(`${Math.floor(x / 24)},${Math.floor(z / 24)}`);
+      if (!list) return [x, z];
+      for (let i = 0; i < list.length; i++) {
+        const s = list[i];
+        const abx = s.bx - s.ax,
+          abz = s.bz - s.az;
+        const lenSq = abx * abx + abz * abz;
+        let t = 0;
+        if (lenSq > 1e-4) {
+          t = ((x - s.ax) * abx + (z - s.az) * abz) / lenSq;
+          t = t < 0 ? 0 : t > 1 ? 1 : t;
+        }
+        const cx = s.ax + t * abx,
+          cz = s.az + t * abz;
+        const dx = x - cx,
+          dz = z - cz;
+        const d = Math.hypot(dx, dz);
+        const minClear = s.halfW + 0.95;
+        if (d < minClear) {
+          if (d < 0.25) return null; // Right on road centerline -> skip
+          const targetD = s.halfW + 1.15;
+          x = cx + (dx / d) * targetD;
+          z = cz + (dz / d) * targetD;
+        }
+      }
+      // Verify nudged position doesn't still land inside an intersecting road
+      const verify = trGrid.get(`${Math.floor(x / 24)},${Math.floor(z / 24)}`);
+      if (verify) {
+        for (let i = 0; i < verify.length; i++) {
+          const s = verify[i];
+          const abx = s.bx - s.ax,
+            abz = s.bz - s.az;
+          const lenSq = abx * abx + abz * abz;
+          let t = 0;
+          if (lenSq > 1e-4) {
+            t = ((x - s.ax) * abx + (z - s.az) * abz) / lenSq;
+            t = t < 0 ? 0 : t > 1 ? 1 : t;
+          }
+          if (Math.hypot(x - (s.ax + t * abx), z - (s.az + t * abz)) < s.halfW + 0.75) {
+            return null;
+          }
+        }
+      }
+      return [x, z];
+    };
+
     // Cap per-chunk trees to 420 for 60 FPS across 9 loaded chunks
     const step = Math.max(1, Math.floor(data.trees.length / 420));
     const palms: [number, number][] = [];
     const urban: [number, number][] = [];
     for (let i = 0; i < data.trees.length; i += step) {
-      const pt = data.trees[i];
-      const elev = elevation.getHeight(pt[0], pt[1]);
-      if (elev < 6.5) palms.push(pt);
-      else urban.push(pt);
+      const nudged = nudgeTreeOffRoad(data.trees[i][0], data.trees[i][1]);
+      if (!nudged) continue;
+      const elev = elevation.getHeight(nudged[0], nudged[1]);
+      if (elev < 6.5) palms.push(nudged);
+      else urban.push(nudged);
     }
 
     const dummy = new THREE.Object3D();
@@ -2005,8 +2867,18 @@ export class ChunkBuilder {
     }
 
     // 5. Authentic Badalona Blue-and-White Enamel Street Plaques mounted directly on CORNER BUILDING FACADES!
-    // Group named road nodes into 6m intersection cells to detect real street corners where 2+ streets meet
+    // Dual shifted 6m intersection hashing so NO crossing on a grid boundary is ever missed!
     const cellRoads = new Map<string, { x: number; z: number; streets: Map<string, { dx: number; dz: number }> }>();
+    const addNodeToCell = (key: string, x: number, z: number, name: string, dx: number, dz: number) => {
+      let cell = cellRoads.get(key);
+      if (!cell) {
+        cell = { x, z, streets: new Map() };
+        cellRoads.set(key, cell);
+      }
+      if (!cell.streets.has(name)) {
+        cell.streets.set(name, { dx, dz });
+      }
+    };
     for (const r of data.roads) {
       if (!r.n || r.tu || r.p.length < 2) continue;
       if (
@@ -2026,15 +2898,10 @@ export class ChunkBuilder {
         const [nx, nz] = r.p[j];
         const segLen = Math.hypot(nx - x, nz - z);
         if (segLen < 0.2) continue;
-        const key = `${Math.round(x / 6)}_${Math.round(z / 6)}`;
-        let cell = cellRoads.get(key);
-        if (!cell) {
-          cell = { x, z, streets: new Map() };
-          cellRoads.set(key, cell);
-        }
-        if (!cell.streets.has(r.n)) {
-          cell.streets.set(r.n, { dx: (nx - x) / segLen, dz: (nz - z) / segLen });
-        }
+        const udx = (nx - x) / segLen;
+        const udz = (nz - z) / segLen;
+        addNodeToCell(`a_${Math.round(x / 6)}_${Math.round(z / 6)}`, x, z, r.n, udx, udz);
+        addNodeToCell(`b_${Math.round((x + 3) / 6)}_${Math.round((z + 3) / 6)}`, x, z, r.n, udx, udz);
       }
     }
 
@@ -2042,7 +2909,6 @@ export class ChunkBuilder {
     interface CornerWallCandidate {
       vx: number;
       vz: number;
-      // Adjacent wall A (from corner along edge 1) & wall B (from corner along edge 2)
       aDirX: number;
       aDirZ: number;
       aLen: number;
@@ -2056,10 +2922,9 @@ export class ChunkBuilder {
     }
     const cornerGrid = new Map<string, CornerWallCandidate[]>();
     for (const b of data.buildings) {
-      if (b.h < 4.5 || !b.p || b.p.length < 3) continue;
+      if (b.h < 4.2 || !b.p || b.p.length < 3) continue;
       const pts = b.p;
       const nPts = pts.length;
-      // Compute polygon signed area in (x, z) to know exact outward wall normal
       let area2 = 0;
       for (let i = 0; i < nPts; i++) {
         const [x0, z0] = pts[i];
@@ -2073,17 +2938,14 @@ export class ChunkBuilder {
         const [vx, vz] = pts[i];
         const [nx, nz] = pts[(i + 1) % nPts];
 
-        // Wall A: edge from prev -> corner (dir going away from corner is prev - v)
         const e1x = vx - px, e1z = vz - pz;
         const len1 = Math.hypot(e1x, e1z);
-        // Wall B: edge from corner -> next (dir going away from corner is next - v)
         const e2x = nx - vx, e2z = nz - vz;
         const len2 = Math.hypot(e2x, e2z);
-        if (len1 < 2.2 || len2 < 2.2) continue;
+        if (len1 < 2.0 || len2 < 2.0) continue;
 
-        // Only true building corners (where the two walls meet at an angle, not collinear mid-wall points!)
         const dotDir = (e1x * e2x + e1z * e2z) / (len1 * len2);
-        if (Math.abs(dotDir) > 0.82) continue;
+        if (Math.abs(dotDir) > 0.85) continue;
 
         const n1x = (e1z / len1) * outSign;
         const n1z = (-e1x / len1) * outSign;
@@ -2117,33 +2979,67 @@ export class ChunkBuilder {
     }
 
     const placedCorners: [number, number][] = [];
-    const plaqueTexCache = new Map<string, THREE.CanvasTexture>();
+    const plaqueMatCache = new Map<string, THREE.Material[]>();
     const plaqueEdgeMat = new THREE.MeshStandardMaterial({ color: '#0a2e6d', roughness: 0.35, metalness: 0.4 });
-    const plaqueGeo = new THREE.BoxGeometry(1.36, 0.45, 0.04);
+    const plaqueGeo = new THREE.BoxGeometry(0.96, 0.35, 0.035);
 
     const getPlaqueMaterials = (name: string): THREE.Material[] => {
-      let tex = plaqueTexCache.get(name);
-      if (!tex) {
-        tex = makeBadalonaStreetPlaqueTexture(name);
-        plaqueTexCache.set(name, tex);
+      let cached = plaqueMatCache.get(name);
+      if (!cached) {
+        const tex = makeBadalonaStreetPlaqueTexture(name);
         ownTextures.push(tex);
+        const faceMat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.28, metalness: 0.12 });
+        cached = [plaqueEdgeMat, plaqueEdgeMat, plaqueEdgeMat, plaqueEdgeMat, faceMat, faceMat];
+        plaqueMatCache.set(name, cached);
       }
-      const faceMat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.28, metalness: 0.12 });
-      return [plaqueEdgeMat, plaqueEdgeMat, plaqueEdgeMat, plaqueEdgeMat, faceMat, faceMat];
+      return cached;
+    };
+
+    const mountCornerPlaques = (
+      corner: CornerWallCandidate,
+      nameA: string,
+      dirA: { dx: number; dz: number },
+      nameB: string,
+      dirB: { dx: number; dz: number }
+    ) => {
+      const groundY = elevation.getHeight(corner.vx, corner.vz) + 0.50;
+      if (groundY < 0.6) return false;
+      placedCorners.push([corner.vx, corner.vz]);
+
+      const alignWall1ToA = Math.abs(corner.aDirX * dirA.dx + corner.aDirZ * dirA.dz);
+      const alignWall1ToB = Math.abs(corner.aDirX * dirB.dx + corner.aDirZ * dirB.dz);
+      const wall1Name = alignWall1ToA >= alignWall1ToB ? nameA : nameB;
+      const wall2Name = alignWall1ToA >= alignWall1ToB ? nameB : nameA;
+
+      const inset1 = Math.min(0.82, corner.aLen * 0.36);
+      const p1x = corner.vx + corner.aDirX * inset1 + corner.aNormX * 0.05;
+      const p1z = corner.vz + corner.aDirZ * inset1 + corner.aNormZ * 0.05;
+      const plaque1 = new THREE.Mesh(plaqueGeo, getPlaqueMaterials(wall1Name));
+      plaque1.position.set(p1x, groundY + 3.35, p1z);
+      plaque1.rotation.y = Math.atan2(corner.aNormX, corner.aNormZ);
+      group.add(plaque1);
+
+      const inset2 = Math.min(0.82, corner.bLen * 0.36);
+      const p2x = corner.vx + corner.bDirX * inset2 + corner.bNormX * 0.05;
+      const p2z = corner.vz + corner.bDirZ * inset2 + corner.bNormZ * 0.05;
+      const plaque2 = new THREE.Mesh(plaqueGeo, getPlaqueMaterials(wall2Name));
+      plaque2.position.set(p2x, groundY + 3.35, p2z);
+      plaque2.rotation.y = Math.atan2(corner.bNormX, corner.bNormZ);
+      group.add(plaque2);
+      return true;
     };
 
     let mountedCorners = 0;
     for (const cell of cellRoads.values()) {
-      if (cell.streets.size < 2 || mountedCorners >= 45) continue;
+      if (cell.streets.size < 2 || mountedCorners >= 220) continue;
       const entries = Array.from(cell.streets.entries()).slice(0, 2);
       const [nameA, dirA] = entries[0];
       const [nameB, dirB] = entries[1];
 
-      // Find the nearest real building corner facing this intersection (within 4m..22m)
+      // Gather up to 2 opposite corner buildings facing this intersection (within 3m..24m)
       const cxGrid = Math.floor(cell.x / 24);
       const czGrid = Math.floor(cell.z / 24);
-      let bestCorner: CornerWallCandidate | null = null;
-      let bestDistSq = 22 * 22;
+      const candidates: { c: CornerWallCandidate; dSq: number }[] = [];
 
       for (let gx = cxGrid - 1; gx <= cxGrid + 1; gx++) {
         for (let gz = czGrid - 1; gz <= czGrid + 1; gz++) {
@@ -2153,52 +3049,38 @@ export class ChunkBuilder {
             const dx = cell.x - c.vx;
             const dz = cell.z - c.vz;
             const dSq = dx * dx + dz * dz;
-            if (dSq < 3.5 * 3.5 || dSq >= bestDistSq) continue;
-            // Ensure at least one corner wall actually faces toward the street intersection
+            if (dSq < 3.0 * 3.0 || dSq >= 24 * 24) continue;
             const invD = 1 / Math.sqrt(dSq);
             const toIx = dx * invD, toIz = dz * invD;
             const faceScoreA = c.aNormX * toIx + c.aNormZ * toIz;
             const faceScoreB = c.bNormX * toIx + c.bNormZ * toIz;
-            if (faceScoreA < 0.1 && faceScoreB < 0.1) continue;
-            bestDistSq = dSq;
-            bestCorner = c;
+            if (faceScoreA < 0.05 && faceScoreB < 0.05) continue;
+            candidates.push({ c, dSq });
           }
         }
       }
 
-      if (!bestCorner) continue;
-      if (placedCorners.some(([px, pz]) => (px - bestCorner!.vx) ** 2 + (pz - bestCorner!.vz) ** 2 < 30 * 30)) {
-        continue;
+      if (candidates.length === 0) continue;
+      candidates.sort((a, b) => a.dSq - b.dSq);
+
+      // Mount on closest corner + a second opposite corner across the intersection (>= 7m apart)
+      let addedHere = 0;
+      let firstCorner: CornerWallCandidate | null = null;
+      for (const { c } of candidates) {
+        if (addedHere >= 2 || mountedCorners >= 220) break;
+        if (firstCorner) {
+          const oppDistSq = (c.vx - firstCorner.vx) ** 2 + (c.vz - firstCorner.vz) ** 2;
+          if (oppDistSq < 7 * 7) continue;
+        }
+        if (placedCorners.some(([px, pz]) => (px - c.vx) ** 2 + (pz - c.vz) ** 2 < 14 * 14)) {
+          continue;
+        }
+        if (mountCornerPlaques(c, nameA, dirA, nameB, dirB)) {
+          if (!firstCorner) firstCorner = c;
+          addedHere++;
+          mountedCorners++;
+        }
       }
-
-      const groundY = elevation.getHeight(bestCorner.vx, bestCorner.vz) + 0.50;
-      if (groundY < 0.6) continue;
-      placedCorners.push([bestCorner.vx, bestCorner.vz]);
-      mountedCorners++;
-
-      // Match each corner wall face to the intersecting street that runs most parallel to that facade!
-      const alignWall1ToA = Math.abs(bestCorner.aDirX * dirA.dx + bestCorner.aDirZ * dirA.dz);
-      const alignWall1ToB = Math.abs(bestCorner.aDirX * dirB.dx + bestCorner.aDirZ * dirB.dz);
-      const wall1Name = alignWall1ToA >= alignWall1ToB ? nameA : nameB;
-      const wall2Name = alignWall1ToA >= alignWall1ToB ? nameB : nameA;
-
-      // Mount plaque #1 flush on facade wall A right next to the building corner (~3.65m height)
-      const inset1 = Math.min(1.05, bestCorner.aLen * 0.36);
-      const p1x = bestCorner.vx + bestCorner.aDirX * inset1 + bestCorner.aNormX * 0.06;
-      const p1z = bestCorner.vz + bestCorner.aDirZ * inset1 + bestCorner.aNormZ * 0.06;
-      const plaque1 = new THREE.Mesh(plaqueGeo, getPlaqueMaterials(wall1Name));
-      plaque1.position.set(p1x, groundY + 3.65, p1z);
-      plaque1.rotation.y = Math.atan2(bestCorner.aNormX, bestCorner.aNormZ);
-      group.add(plaque1);
-
-      // Mount plaque #2 flush on facade wall B right next to the building corner (~3.65m height)
-      const inset2 = Math.min(1.05, bestCorner.bLen * 0.36);
-      const p2x = bestCorner.vx + bestCorner.bDirX * inset2 + bestCorner.bNormX * 0.06;
-      const p2z = bestCorner.vz + bestCorner.bDirZ * inset2 + bestCorner.bNormZ * 0.06;
-      const plaque2 = new THREE.Mesh(plaqueGeo, getPlaqueMaterials(wall2Name));
-      plaque2.position.set(p2x, groundY + 3.65, p2z);
-      plaque2.rotation.y = Math.atan2(bestCorner.bNormX, bestCorner.bNormZ);
-      group.add(plaque2);
     }
 
     const placedVenues: [number, number][] = [];

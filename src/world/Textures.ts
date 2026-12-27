@@ -1108,6 +1108,247 @@ export function createICGCOrthophotoTexture(
 }
 
 /**
+ * Official Spanish DGT R-2 STOP sign (red octagon with white border & STOP text, alpha outside octagon).
+ */
+export function createDgtStopTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 256;
+  const ctx = c.getContext('2d')!;
+  ctx.clearRect(0, 0, 256, 256);
+
+  const drawOctagon = (r: number) => {
+    ctx.beginPath();
+    for (let i = 0; i < 8; i++) {
+      const a = (i * Math.PI) / 4 + Math.PI / 8;
+      const x = 128 + Math.cos(a) * r;
+      const y = 128 + Math.sin(a) * r;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+  };
+
+  drawOctagon(120);
+  ctx.fillStyle = '#ffffff';
+  ctx.fill();
+  drawOctagon(112);
+  ctx.fillStyle = '#c8102e';
+  ctx.fill();
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '900 72px Inter, Arial, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('STOP', 128, 132);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+/**
+ * Official Spanish DGT R-1 Ceda el paso (inverted white triangle with thick red border).
+ */
+export function createDgtGiveWayTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 256;
+  const ctx = c.getContext('2d')!;
+  ctx.clearRect(0, 0, 256, 256);
+
+  ctx.beginPath();
+  ctx.moveTo(16, 24);
+  ctx.lineTo(240, 24);
+  ctx.lineTo(128, 232);
+  ctx.closePath();
+  ctx.fillStyle = '#c8102e';
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.moveTo(54, 46);
+  ctx.lineTo(202, 46);
+  ctx.lineTo(128, 184);
+  ctx.closePath();
+  ctx.fillStyle = '#ffffff';
+  ctx.fill();
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+/**
+ * Official Spanish DGT S-13 Paso de peatones (blue square with white triangle & pedestrian crossing zebra).
+ */
+export function createDgtCrossingTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 256;
+  const ctx = c.getContext('2d')!;
+
+  ctx.fillStyle = '#0b4aa2';
+  ctx.fillRect(0, 0, 256, 256);
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 10;
+  ctx.strokeRect(10, 10, 236, 236);
+
+  ctx.beginPath();
+  ctx.moveTo(128, 32);
+  ctx.lineTo(222, 212);
+  ctx.lineTo(34, 212);
+  ctx.closePath();
+  ctx.fillStyle = '#ffffff';
+  ctx.fill();
+
+  // Zebra stripes
+  ctx.fillStyle = '#0f172a';
+  for (let i = 0; i < 4; i++) {
+    ctx.fillRect(68 + i * 32, 186, 18, 16);
+  }
+  // Pedestrian figure
+  ctx.beginPath();
+  ctx.arc(128, 96, 13, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.lineWidth = 12;
+  ctx.strokeStyle = '#0f172a';
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(128, 112);
+  ctx.lineTo(124, 150);
+  ctx.moveTo(126, 122);
+  ctx.lineTo(106, 144);
+  ctx.moveTo(126, 122);
+  ctx.lineTo(148, 138);
+  ctx.moveTo(124, 150);
+  ctx.lineTo(108, 182);
+  ctx.moveTo(124, 150);
+  ctx.lineTo(146, 182);
+  ctx.stroke();
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+/**
+ * Official Spanish DGT R-301 Speed Limit sign (30, 50, 80 km/h — circular white with thick red ring).
+ */
+export function createDgtSpeedLimitTexture(limit: number): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 256;
+  const ctx = c.getContext('2d')!;
+  ctx.clearRect(0, 0, 256, 256);
+
+  ctx.beginPath();
+  ctx.arc(128, 128, 120, 0, Math.PI * 2);
+  ctx.fillStyle = '#c8102e';
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.arc(128, 128, 92, 0, Math.PI * 2);
+  ctx.fillStyle = '#ffffff';
+  ctx.fill();
+
+  ctx.fillStyle = '#0f172a';
+  ctx.font = '900 104px Inter, Arial, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(String(limit), 128, 134);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+/**
+ * Authentic Catalan/Spanish directional road sign:
+ * - Blue motorway panel (#0b4aa2) for C-31 / B-20 exits & overhead gantries
+ * - Crisp white urban directional panel (#f8fafc) for Badalona avenues & landmarks
+ */
+export function createRoadDirectionSignTexture(
+  ref: string,
+  destination: string,
+  isMotorway: boolean,
+  arrow: 'up' | 'left' | 'right' | 'down' = 'up'
+): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 168;
+  const ctx = c.getContext('2d')!;
+
+  ctx.fillStyle = isMotorway ? '#0b4aa2' : '#f8fafc';
+  ctx.fillRect(0, 0, c.width, c.height);
+
+  ctx.strokeStyle = isMotorway ? '#ffffff' : '#0f172a';
+  ctx.lineWidth = 8;
+  ctx.strokeRect(6, 6, c.width - 12, c.height - 12);
+
+  // Route shield badge (e.g. C-31, B-20, N-II, SORTIDA 213)
+  let textStartX = 28;
+  if (ref) {
+    const cleanRef = ref.slice(0, 12).toUpperCase();
+    const badgeW = Math.min(138, Math.max(84, cleanRef.length * 16 + 24));
+    ctx.fillStyle = /C-31|B-20|AP-7/.test(cleanRef)
+      ? '#0284c7'
+      : /N-II|N-2/.test(cleanRef)
+        ? '#dc2626'
+        : '#f59e0b';
+    ctx.fillRect(22, 24, badgeW, 44);
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(22, 24, badgeW, 44);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '900 24px Inter, Arial, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(cleanRef, 22 + badgeW * 0.5, 47);
+    textStartX = 22;
+  }
+
+  if (arrow === 'down') {
+    // Overhead motorway gantry style: title next to route shield + 3 bold white lane arrows along bottom!
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    const label = destination.toUpperCase();
+    ctx.font = label.length > 22 ? '900 26px Inter, Arial, sans-serif' : '900 32px Inter, Arial, sans-serif';
+    ctx.fillText(label.length > 30 ? `${label.slice(0, 29)}…` : label, ref ? 150 : 28, 52);
+
+    ctx.textAlign = 'center';
+    ctx.font = '900 50px Inter, Arial, sans-serif';
+    ctx.fillText('↓      ↓      ↓', 256, 124);
+  } else {
+    // Directional arrow on right
+    ctx.fillStyle = isMotorway ? '#ffffff' : '#0b4aa2';
+    ctx.font = '900 66px Inter, Arial, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const arrowChar = arrow === 'left' ? '←' : arrow === 'right' ? '→' : '↑';
+    ctx.fillText(arrowChar, 462, 88);
+
+    // Destination text
+    ctx.fillStyle = isMotorway ? '#ffffff' : '#0f172a';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    const label = destination.toUpperCase();
+    ctx.font = label.length > 22 ? '800 28px Inter, Arial, sans-serif' : '900 34px Inter, Arial, sans-serif';
+    const yPos = ref ? 116 : 86;
+    ctx.fillText(label.length > 28 ? `${label.slice(0, 27)}…` : label, textStartX, yPos);
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+/**
  * Loads sharp z=17 ICGC Catalunya aerial orthophoto tiles (~0.95m/px, 1024x1024 per km²)
  * through the local Vite disk cache (/api/icgc-ortho/{z}/{x}/{y}.jpg) for instant repeat loads!
  */

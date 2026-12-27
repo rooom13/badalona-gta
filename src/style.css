@@ -847,15 +847,46 @@ kbd {
 }
 
 .pedal-gas {
-  height: 98px;
-  border-color: rgba(34, 197, 94, 0.65);
-  background: linear-gradient(180deg, rgba(22, 163, 74, 0.34), rgba(10, 16, 28, 0.84));
+  position: relative;
+  overflow: hidden;
+  width: 68px;
+  height: 124px;
+  border-color: rgba(34, 197, 94, 0.7);
+  background: linear-gradient(180deg, rgba(22, 163, 74, 0.22), rgba(10, 16, 28, 0.88));
   color: #86efac;
 }
 
+.pedal-gas-fill {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 0%;
+  background: linear-gradient(0deg, rgba(22, 163, 74, 0.72), rgba(74, 222, 128, 0.88));
+  pointer-events: none;
+  transition: height 0.04s linear, background 0.12s ease;
+}
+
+.pedal-gas.turbo-on .pedal-gas-fill {
+  background: linear-gradient(0deg, rgba(2, 132, 199, 0.82), rgba(56, 189, 248, 0.95));
+}
+
+.pedal-gas .pedal-icon,
+.pedal-gas .pedal-label,
+.pedal-gas .pedal-pct {
+  position: relative;
+  z-index: 2;
+}
+
+.pedal-pct {
+  font-size: 9px;
+  font-weight: 800;
+  opacity: 0.85;
+  font-variant-numeric: tabular-nums;
+}
+
 .pedal-gas.pressed {
-  transform: scale(0.94);
-  background: rgba(34, 197, 94, 0.62);
+  border-color: #4ade80;
   color: #fff;
 }
 

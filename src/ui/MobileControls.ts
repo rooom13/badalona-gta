@@ -39,6 +39,8 @@ export class MobileControls {
   private wheelZone = document.getElementById('touch-wheel-zone')!;
   private wheelSvg = document.getElementById('touch-wheel-svg')!;
   private btnGas = document.getElementById('touch-gas')!;
+  private gasFillEl = document.getElementById('touch-gas-fill')!;
+  private gasPctEl = document.getElementById('touch-gas-pct')!;
   private btnBrake = document.getElementById('touch-brake')!;
   private btnDrift = document.getElementById('touch-drift')!;
   private btnGearDown = document.getElementById('touch-gear-down')!;
@@ -164,17 +166,60 @@ export class MobileControls {
   }
 
   private bindPedals() {
-    this.bindHoldButton(this.btnGas, (pressed) => {
-      this.state.throttle = pressed ? 1 : 0;
-      if (pressed) {
-        const now = performance.now();
-        if (now - this.lastGasTapTime < 360) {
-          this.state.turbo = true;
-        }
-        this.lastGasTapTime = now;
-      } else {
-        this.state.turbo = false;
+    // Analog slide-up accelerator: touch & drag upward to gradually increase throttle 15% -> 100% (+ Turbo past top!)
+    let gasPointerId: number | null = null;
+    const updateGasFromY = (clientY: number) => {
+      const rect = this.btnGas.getBoundingClientRect();
+      // Bottom of pedal = 0.18 gentle throttle, top of pedal = 1.0 full throttle
+      const rawFrac = (rect.bottom - clientY) / Math.max(1, rect.height);
+      const clamped = Math.max(0.15, Math.min(1.0, rawFrac));
+      this.state.throttle = clamped;
+      // Sliding slightly above the top edge triggers Turbo Nitro in Sport mode too!
+      if (rawFrac > 1.08) {
+        this.state.turbo = true;
       }
+      this.gasFillEl.style.height = `${Math.round(clamped * 100)}%`;
+      this.gasPctEl.textContent = this.state.turbo ? 'NITRO' : `${Math.round(clamped * 100)}%`;
+      this.btnGas.classList.toggle('turbo-on', this.state.turbo);
+    };
+
+    const releaseGas = () => {
+      gasPointerId = null;
+      this.state.throttle = 0;
+      this.state.turbo = false;
+      this.btnGas.classList.remove('pressed', 'turbo-on');
+      this.gasFillEl.style.height = '0%';
+      this.gasPctEl.textContent = '0%';
+    };
+
+    this.btnGas.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      this.callbacks.onUnlockAudio();
+      if (gasPointerId !== null) return;
+      gasPointerId = e.pointerId;
+      this.btnGas.setPointerCapture(e.pointerId);
+      this.btnGas.classList.add('pressed');
+      const now = performance.now();
+      if (now - this.lastGasTapTime < 360) {
+        this.state.turbo = true;
+      }
+      this.lastGasTapTime = now;
+      updateGasFromY(e.clientY);
+    });
+
+    this.btnGas.addEventListener('pointermove', (e) => {
+      if (e.pointerId !== gasPointerId) return;
+      e.preventDefault();
+      updateGasFromY(e.clientY);
+    });
+
+    this.btnGas.addEventListener('pointerup', (e) => {
+      if (e.pointerId !== gasPointerId) return;
+      releaseGas();
+    });
+    this.btnGas.addEventListener('pointercancel', (e) => {
+      if (e.pointerId !== gasPointerId) return;
+      releaseGas();
     });
 
     this.bindHoldButton(this.btnBrake, (pressed) => {

@@ -6,12 +6,17 @@ import {
   createCobbleTexture,
   createCrosswalkTexture,
   createCyclewayTexture,
+  createDgtCrossingTexture,
+  createDgtGiveWayTexture,
+  createDgtSpeedLimitTexture,
+  createDgtStopTexture,
   createFacadeTextures,
   createGroundFloorTextures,
   createMultiLaneAsphaltTexture,
   createOneWayAsphaltTexture,
   createPanotPavingTexture,
   createPlazaPanotTexture,
+  createRoadDirectionSignTexture,
   createRoofTexture,
   createSauloTexture,
   createSidewalkTexture,
@@ -25,6 +30,7 @@ export interface SharedCityMaterials {
   allEmissiveBuildings: THREE.MeshStandardMaterial[];
   parapet: THREE.MeshStandardMaterial;
   roof: THREE.MeshStandardMaterial;
+  asphaltPlain: THREE.MeshStandardMaterial;
   asphalt: THREE.MeshStandardMaterial;
   asphaltOneWay: THREE.MeshStandardMaterial;
   asphaltMulti: THREE.MeshStandardMaterial;
@@ -81,6 +87,18 @@ export interface SharedCityMaterials {
   retainingWall: THREE.MeshStandardMaterial;
   stairsConcrete: THREE.MeshStandardMaterial;
   pitchedRoof: THREE.MeshStandardMaterial;
+  signStop: THREE.MeshStandardMaterial;
+  signGiveWay: THREE.MeshStandardMaterial;
+  signCrossing: THREE.MeshStandardMaterial;
+  signSpeed30: THREE.MeshStandardMaterial;
+  signSpeed50: THREE.MeshStandardMaterial;
+  signSpeed80: THREE.MeshStandardMaterial;
+  gantryC31Bcn: THREE.MeshStandardMaterial;
+  gantryC31Mataro: THREE.MeshStandardMaterial;
+  gantryB20Bcn: THREE.MeshStandardMaterial;
+  gantryB20Mataro: THREE.MeshStandardMaterial;
+  gantryB10Bcn: THREE.MeshStandardMaterial;
+  gantryB10Besos: THREE.MeshStandardMaterial;
 }
 
 /**
@@ -133,6 +151,13 @@ export function createSharedCityMaterials(): SharedCityMaterials {
       map: createRoofTexture(),
       roughness: 0.9,
       metalness: 0.04,
+    }),
+    asphaltPlain: new THREE.MeshStandardMaterial({
+      color: '#1e2229',
+      roughness: 0.84,
+      metalness: 0.07,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
     }),
     asphalt: new THREE.MeshStandardMaterial({
       map: createAsphaltTexture(),
@@ -340,5 +365,117 @@ export function createSharedCityMaterials(): SharedCityMaterials {
       roughness: 0.86,
       metalness: 0.04,
     }),
+    signStop: new THREE.MeshStandardMaterial({
+      map: createDgtStopTexture(),
+      transparent: true,
+      alphaTest: 0.45,
+      roughness: 0.32,
+      metalness: 0.15,
+      side: THREE.FrontSide,
+    }),
+    signGiveWay: new THREE.MeshStandardMaterial({
+      map: createDgtGiveWayTexture(),
+      transparent: true,
+      alphaTest: 0.45,
+      roughness: 0.32,
+      metalness: 0.15,
+      side: THREE.FrontSide,
+    }),
+    signCrossing: new THREE.MeshStandardMaterial({
+      map: createDgtCrossingTexture(),
+      roughness: 0.32,
+      metalness: 0.15,
+      side: THREE.FrontSide,
+    }),
+    signSpeed30: new THREE.MeshStandardMaterial({
+      map: createDgtSpeedLimitTexture(30),
+      transparent: true,
+      alphaTest: 0.45,
+      roughness: 0.32,
+      metalness: 0.15,
+      side: THREE.FrontSide,
+    }),
+    signSpeed50: new THREE.MeshStandardMaterial({
+      map: createDgtSpeedLimitTexture(50),
+      transparent: true,
+      alphaTest: 0.45,
+      roughness: 0.32,
+      metalness: 0.15,
+      side: THREE.FrontSide,
+    }),
+    signSpeed80: new THREE.MeshStandardMaterial({
+      map: createDgtSpeedLimitTexture(80),
+      transparent: true,
+      alphaTest: 0.45,
+      roughness: 0.32,
+      metalness: 0.15,
+      side: THREE.FrontSide,
+    }),
+    gantryC31Bcn: (() => {
+      const tex = createRoadDirectionSignTexture('C-31', 'Barcelona · Sant Adrià', true, 'down');
+      return new THREE.MeshStandardMaterial({
+        map: tex,
+        emissiveMap: tex,
+        emissive: new THREE.Color('#ffffff'),
+        emissiveIntensity: 0.35,
+        roughness: 0.32,
+        metalness: 0.12,
+      });
+    })(),
+    gantryC31Mataro: (() => {
+      const tex = createRoadDirectionSignTexture('C-31', 'Badalona Centre · Mataró', true, 'down');
+      return new THREE.MeshStandardMaterial({
+        map: tex,
+        emissiveMap: tex,
+        emissive: new THREE.Color('#ffffff'),
+        emissiveIntensity: 0.35,
+        roughness: 0.32,
+        metalness: 0.12,
+      });
+    })(),
+    gantryB20Bcn: (() => {
+      const tex = createRoadDirectionSignTexture('B-20', 'Ronda de Dalt · Barcelona', true, 'down');
+      return new THREE.MeshStandardMaterial({
+        map: tex,
+        emissiveMap: tex,
+        emissive: new THREE.Color('#ffffff'),
+        emissiveIntensity: 0.35,
+        roughness: 0.32,
+        metalness: 0.12,
+      });
+    })(),
+    gantryB20Mataro: (() => {
+      const tex = createRoadDirectionSignTexture('B-20', 'Montigalà · Can Ruti · Mataró', true, 'down');
+      return new THREE.MeshStandardMaterial({
+        map: tex,
+        emissiveMap: tex,
+        emissive: new THREE.Color('#ffffff'),
+        emissiveIntensity: 0.35,
+        roughness: 0.32,
+        metalness: 0.12,
+      });
+    })(),
+    gantryB10Bcn: (() => {
+      const tex = createRoadDirectionSignTexture('B-10', 'Ronda Litoral · Barcelona · Fòrum', true, 'down');
+      return new THREE.MeshStandardMaterial({
+        map: tex,
+        emissiveMap: tex,
+        emissive: new THREE.Color('#ffffff'),
+        emissiveIntensity: 0.35,
+        roughness: 0.32,
+        metalness: 0.12,
+      });
+    })(),
+    gantryB10Besos: (() => {
+      const tex = createRoadDirectionSignTexture('B-10', 'Ronda Litoral · Sant Adrià · C-31', true, 'down');
+      return new THREE.MeshStandardMaterial({
+        map: tex,
+        emissiveMap: tex,
+        emissive: new THREE.Color('#ffffff'),
+        emissiveIntensity: 0.35,
+        roughness: 0.32,
+        metalness: 0.12,
+      });
+    })(),
   };
 }

@@ -223,7 +223,7 @@
             </div>
             <div class="vehicle-meta" style="margin-top: 8px;">
               <span>🚁 MODO DRON LIBRE</span>
-              <span class="hint-key">[WASD] Volar · [Espacio/Q] Subir/Bajar · [Shift] Turbo · [V] Salir</span>
+              <span class="hint-key">[WASD] Volar · [Espacio/Q] Altura · [Rueda] Velocidad · [Shift] Turbo · [V] Salir</span>
             </div>
           </div>
         </div>
@@ -271,13 +271,15 @@
                 <span class="pedal-icon">⚡</span>
                 <span class="pedal-label">DRIFT</span>
               </button>
+              <button id="touch-gas" class="touch-pedal pedal-gas" aria-label="Acelerador gradual deslizante">
+                <span id="touch-gas-fill" class="pedal-gas-fill"></span>
+                <span class="pedal-icon">▲</span>
+                <span class="pedal-label">ACEL</span>
+                <span id="touch-gas-pct" class="pedal-pct">0%</span>
+              </button>
               <button id="touch-brake" class="touch-pedal pedal-brake">
                 <span class="pedal-icon">■</span>
                 <span class="pedal-label">FRENO</span>
-              </button>
-              <button id="touch-gas" class="touch-pedal pedal-gas">
-                <span class="pedal-icon">▲</span>
-                <span class="pedal-label">ACEL</span>
               </button>
             </div>
           </div>
