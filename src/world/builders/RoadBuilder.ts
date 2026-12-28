@@ -26,7 +26,8 @@ export function buildChunkTerrain(
   chunkSize: number,
   elevation: ElevationService,
   roads: OSMRoad[],
-  underpass?: UnderpassIndex
+  underpass?: UnderpassIndex,
+  terrainSegs = 224
 ) {
   const minX = cx * chunkSize;
   const maxX = minX + chunkSize;
@@ -73,8 +74,8 @@ export function buildChunkTerrain(
     }
   }
 
-  // Ultra-high-precision 224x224 (~4.46m vertex spacing) terrain patch matching our 4.8m ICGC LiDAR heightmap!
-  const segs = 224;
+  // Configurable terrain mesh density (224x224 Ultra PC -> 96x96 Mobile default for smooth FPS)
+  const segs = terrainSegs;
   const geo = new THREE.PlaneGeometry(chunkSize, chunkSize, segs, segs);
   geo.rotateX(-Math.PI / 2);
 

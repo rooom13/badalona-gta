@@ -24,6 +24,8 @@ import {
   buildWaterways,
 } from './builders/NatureAndRailBuilder';
 import { buildFurniture } from './builders/StreetFurnitureBuilder';
+// Landmarks are currently previewed & iterated at /models before enabling on the map.
+// import { buildBadalonaLandmarks } from './builders/BadalonaLandmarksBuilder';
 
 export type {
   RoadSegment,
@@ -47,7 +49,8 @@ export class ChunkBuilder {
     chunkSize: number,
     elevation: ElevationService,
     collider: SpatialGrid,
-    mats: SharedCityMaterials
+    mats: SharedCityMaterials,
+    terrainSegs = 224
   ): BuiltChunk {
     const key = `${data.cx}_${data.cz}`;
     const group = new THREE.Group();
@@ -64,7 +67,8 @@ export class ChunkBuilder {
       chunkSize,
       elevation,
       data.roads,
-      underpass
+      underpass,
+      terrainSegs
     );
     ownTextures.push(orthoTex);
     group.add(terrainMesh);
@@ -106,6 +110,8 @@ export class ChunkBuilder {
       group,
       ownTextures
     );
+
+    // 9. Badalona 3D Landmarks are temporarily disabled on the map while being refined at /models
 
     return {
       key,

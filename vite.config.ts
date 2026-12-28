@@ -57,6 +57,14 @@ function icgcDiskCachePlugin(): Plugin {
           res.end();
         }
       });
+
+      // Rewrite /models -> /models.html in dev server
+      server.middlewares.use((req, _res, next) => {
+        if (req.url === '/models' || req.url === '/models/') {
+          req.url = '/models.html';
+        }
+        next();
+      });
     },
   };
 }
@@ -72,5 +80,11 @@ export default defineConfig({
   build: {
     target: 'es2022',
     chunkSizeWarningLimit: 1200,
+    rollupOptions: {
+      input: {
+        main: path.resolve('index.html'),
+        models: path.resolve('models.html'),
+      },
+    },
   },
 });

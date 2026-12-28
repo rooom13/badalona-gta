@@ -20,6 +20,13 @@ import { TimeArcSlider } from './ui/TimeArcSlider';
 import { MobileControls } from './ui/MobileControls';
 import { ParticleSystem } from './effects/ParticleSystem';
 import { TELEPORT_SPOTS } from './data/TeleportSpots';
+import {
+  getPresetSettings,
+  loadGraphicsSettings,
+  saveGraphicsSettings,
+  type GraphicsSettings,
+  type ShadowQuality,
+} from './settings/GraphicsSettings';
 
 
 class BadalonaGame {
@@ -96,6 +103,15 @@ class BadalonaGame {
     hl?: HeadlightMode;
   } | null = null;
   private particles!: ParticleSystem;
+  private gfxSettings: GraphicsSettings = loadGraphicsSettings();
+  private perfTimer = 0;
+  private perfBoxEl = document.getElementById('perf-metrics-box');
+  private pmFpsEl = document.getElementById('pm-fps');
+  private pmMsEl = document.getElementById('pm-ms');
+  private pmCallsEl = document.getElementById('pm-calls');
+  private pmTrisEl = document.getElementById('pm-tris');
+  private pmChunksEl = document.getElementById('pm-chunks');
+  private pmMemEl = document.getElementById('pm-mem');
   private clock = new THREE.Clock();
   private smoothFps = 60;
 
@@ -105,10 +121,15 @@ class BadalonaGame {
       antialias: true,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.setPixelRatio(this.gfxSettings.pixelRatio);
     this.renderer.setSize(window.innerWidth, window.innerHeight);
-    this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.enabled = this.gfxSettings.shadowQuality !== 'off';
+    this.renderer.shadowMap.type =
+      this.gfxSettings.shadowQuality === 'low'
+        ? THREE.BasicShadowMap
+        : this.gfxSettings.shadowQuality === 'medium'
+          ? THREE.PCFShadowMap
+          : THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
 
@@ -116,7 +137,7 @@ class BadalonaGame {
       62,
       window.innerWidth / window.innerHeight,
       0.3,
-      2800
+      this.gfxSettings.drawDistance
     );
 
     this.setupLighting();
@@ -217,6 +238,12 @@ class BadalonaGame {
       await new Promise((r) => requestAnimationFrame(r));
       this.elevation = elevation;
       this.chunks = new ChunkManager(manifest, this.elevation);
+      this.chunks.applyGraphicsOptions({
+        loadRadius: this.gfxSettings.loadRadius,
+        terrainSegments: this.gfxSettings.terrainSegments,
+        distantChunkShadows: this.gfxSettings.distantChunkShadows,
+      });
+      this.applyGraphicsSettings(this.gfxSettings, false);
       this.scene.add(this.chunks.root);
       this.google3D = new Google3DTilesLayer(manifest.origin);
       this.scene.add(this.google3D.group);
@@ -994,14 +1021,139 @@ class BadalonaGame {
     document.getElementById('btn-close-help')!.addEventListener('click', () => {
       document.getElementById('help-modal')!.classList.add('hidden');
     });
+
+    this.setupSettingsModal();
+  }
+
+  private applyGraphicsSettings(s: GraphicsSettings, persist = true) {
+    this.gfxSettings = s;
+    if (persist) saveGraphicsSettings(s);
+
+    this.renderer.setPixelRatio(s.pixelRatio);
+    this.renderer.setSize(window.innerWidth, window.innerHeight);
+
+    const shadowsOn = s.shadowQuality !== 'off';
+    this.renderer.shadowMap.enabled = shadowsOn;
+    this.sunLight.castShadow = shadowsOn;
+    if (shadowsOn) {
+      this.renderer.shadowMap.type =
+        s.shadowQuality === 'low'
+          ? THREE.BasicShadowMap
+          : s.shadowQuality === 'medium'
+            ? THREE.PCFShadowMap
+            : THREE.PCFSoftShadowMap;
+      const mapSz = s.shadowQuality === 'low' ? 512 : s.shadowQuality === 'medium' ? 1024 : 2048;
+      const d = s.shadowQuality === 'low' ? 55 : s.shadowQuality === 'medium' ? 75 : 120;
+      if (this.sunLight.shadow.mapSize.x !== mapSz) {
+        this.sunLight.shadow.mapSize.set(mapSz, mapSz);
+        this.sunLight.shadow.map?.dispose();
+        this.sunLight.shadow.map = null;
+      }
+      this.sunLight.shadow.camera.left = -d;
+      this.sunLight.shadow.camera.right = d;
+      this.sunLight.shadow.camera.top = d;
+      this.sunLight.shadow.camera.bottom = -d;
+      this.sunLight.shadow.camera.updateProjectionMatrix();
+    }
+
+    this.camera.far = s.drawDistance;
+    this.camera.updateProjectionMatrix();
+    if (this.skyDome) {
+      const skyScale = Math.min(1, (s.drawDistance * 0.85) / 2400);
+      this.skyDome.mesh.scale.setScalar(skyScale);
+    }
+
+    if (this.chunks) {
+      this.chunks.applyGraphicsOptions({
+        loadRadius: s.loadRadius,
+        terrainSegments: s.terrainSegments,
+        distantChunkShadows: s.distantChunkShadows,
+      });
+    }
+    if (this.perfBoxEl) {
+      this.perfBoxEl.classList.toggle('hidden', !s.showMetrics);
+    }
+  }
+
+  private setupSettingsModal() {
+    const modal = document.getElementById('settings-modal')!;
+    const selPr = document.getElementById('set-pixel-ratio') as HTMLSelectElement;
+    const selSegs = document.getElementById('set-terrain-segs') as HTMLSelectElement;
+    const selShadow = document.getElementById('set-shadow-quality') as HTMLSelectElement;
+    const rngLoad = document.getElementById('set-load-radius') as HTMLInputElement;
+    const valLoad = document.getElementById('val-load-radius')!;
+    const rngDraw = document.getElementById('set-draw-dist') as HTMLInputElement;
+    const valDraw = document.getElementById('val-draw-dist')!;
+    const chkDistShadow = document.getElementById('set-distant-shadows') as HTMLInputElement;
+    const chkShowMetrics = document.getElementById('set-show-metrics') as HTMLInputElement;
+
+    const syncUi = (s: GraphicsSettings) => {
+      selPr.value = String(s.pixelRatio);
+      selSegs.value = String(s.terrainSegments);
+      selShadow.value = s.shadowQuality;
+      rngLoad.value = String(s.loadRadius);
+      valLoad.textContent = `${s.loadRadius} m`;
+      rngDraw.value = String(s.drawDistance);
+      valDraw.textContent = `${s.drawDistance} m`;
+      chkDistShadow.checked = s.distantChunkShadows;
+      chkShowMetrics.checked = s.showMetrics;
+    };
+
+    const readAndApply = () => {
+      const next: GraphicsSettings = {
+        pixelRatio: Number(selPr.value),
+        terrainSegments: Number(selSegs.value),
+        shadowQuality: selShadow.value as ShadowQuality,
+        loadRadius: Number(rngLoad.value),
+        drawDistance: Number(rngDraw.value),
+        distantChunkShadows: chkDistShadow.checked,
+        showMetrics: chkShowMetrics.checked,
+      };
+      valLoad.textContent = `${next.loadRadius} m`;
+      valDraw.textContent = `${next.drawDistance} m`;
+      this.applyGraphicsSettings(next);
+    };
+
+    document.getElementById('btn-settings')!.addEventListener('click', () => {
+      syncUi(this.gfxSettings);
+      modal.classList.remove('hidden');
+    });
+    document.getElementById('btn-close-settings')!.addEventListener('click', () => {
+      modal.classList.add('hidden');
+    });
+    modal.addEventListener('click', (e) => {
+      if (e.target === modal) modal.classList.add('hidden');
+    });
+
+    for (const el of [selPr, selSegs, selShadow, rngLoad, rngDraw, chkDistShadow, chkShowMetrics]) {
+      el.addEventListener('change', readAndApply);
+    }
+    rngLoad.addEventListener('input', () => {
+      valLoad.textContent = `${rngLoad.value} m`;
+    });
+    rngDraw.addEventListener('input', () => {
+      valDraw.textContent = `${rngDraw.value} m`;
+    });
+
+    modal.querySelectorAll('.preset-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const preset = btn.getAttribute('data-preset') as 'mobile' | 'balanced' | 'ultra';
+        const next = getPresetSettings(preset);
+        syncUi(next);
+        this.applyGraphicsSettings(next);
+      });
+    });
+
+    syncUi(this.gfxSettings);
   }
 
   private loop = () => {
     requestAnimationFrame(this.loop);
 
-    const dt = Math.min(this.clock.getDelta(), 0.05);
-    if (dt > 0) {
-      this.smoothFps = THREE.MathUtils.lerp(this.smoothFps, 1 / dt, 0.08);
+    const rawDt = this.clock.getDelta();
+    const dt = Math.min(rawDt, 0.05);
+    if (rawDt > 0) {
+      this.smoothFps = THREE.MathUtils.lerp(this.smoothFps, 1 / rawDt, 0.08);
     }
 
     const up = this.keys.has('KeyW') || this.keys.has('ArrowUp');
@@ -1023,20 +1175,22 @@ class BadalonaGame {
     );
 
     if (this.inDrone) {
-      const ascend = space || this.keys.has('KeyE') || m.throttle > 0.5;
-      const descend =
-        this.keys.has('KeyQ') ||
-        this.keys.has('ControlLeft') ||
-        this.keys.has('ControlRight') ||
-        m.brake > 0.5;
+      const keyUp = (space || this.keys.has('KeyE') ? 1 : 0) -
+        (this.keys.has('KeyQ') || this.keys.has('ControlLeft') || this.keys.has('ControlRight') ? 1 : 0);
+      const droneUp = THREE.MathUtils.clamp(keyUp + m.droneAlt, -1, 1);
       const droneFwd = THREE.MathUtils.clamp((up ? 1 : 0) - (down ? 1 : 0) + m.moveY, -1, 1);
       const droneRight = THREE.MathUtils.clamp((right ? 1 : 0) - (left ? 1 : 0) - m.steer, -1, 1);
+      // On mobile (or when actively flying with stick and not dragging mouse), gently steer droneYaw
+      // so the chase camera always swings behind the direction the drone is moving!
+      if (m.active && !this.isDragging && Math.abs(droneRight) > 0.12) {
+        this.droneYaw -= droneRight * dt * 1.9;
+      }
       this.drone.update(
         dt,
         {
-          forward: droneFwd,
-          right: droneRight,
-          up: (ascend ? 1 : 0) - (descend ? 1 : 0),
+          forward: m.active ? droneFwd : droneFwd,
+          right: m.active ? droneRight * 0.25 : droneRight,
+          up: droneUp,
           turbo: shift || m.handbrake,
           yaw: this.droneYaw,
           pitch: this.dronePitch,
@@ -1075,7 +1229,7 @@ class BadalonaGame {
         true,
         this.drone.speed,
         this.drone.accelLoad,
-        (ascend ? 1 : 0) - (descend ? 1 : 0),
+        droneUp,
         shift || m.handbrake
       );
       focusPos = this.drone.position;
@@ -1481,6 +1635,26 @@ class BadalonaGame {
     });
 
     this.renderer.render(this.scene, this.camera);
+
+    if (this.gfxSettings.showMetrics && this.perfBoxEl) {
+      this.perfTimer += dt;
+      if (this.perfTimer >= 0.35) {
+        this.perfTimer = 0;
+        const info = this.renderer.info;
+        const fps = Math.round(this.smoothFps);
+        const ms = (1000 / Math.max(1, this.smoothFps)).toFixed(1);
+        const trisK = Math.round(info.render.triangles / 1000);
+        if (this.pmFpsEl) this.pmFpsEl.textContent = `${fps} FPS`;
+        if (this.pmMsEl) this.pmMsEl.textContent = `${ms} ms/frame`;
+        if (this.pmCallsEl) this.pmCallsEl.textContent = `${info.render.calls} draws`;
+        if (this.pmTrisEl) this.pmTrisEl.textContent = `${trisK}k tris`;
+        if (this.pmChunksEl) this.pmChunksEl.textContent = `${this.chunks.getLoadedChunkCount()} chunks`;
+        if (this.pmMemEl) {
+          const mem = (performance as unknown as { memory?: { usedJSHeapSize: number } }).memory;
+          this.pmMemEl.textContent = mem ? `${Math.round(mem.usedJSHeapSize / 1048576)} MB RAM` : '';
+        }
+      }
+    }
   };
 
   private updateCamera(dt: number, target: THREE.Vector3, heading: number) {
@@ -1507,7 +1681,18 @@ class BadalonaGame {
         desiredPos.set(target.x, target.y - 0.15, target.z);
         desiredLook.set(target.x + fx * 40, target.y + fy * 40, target.z + fz * 40);
       } else {
-        // Smooth chase behind quadcopter drone
+        // Smooth chase behind quadcopter drone aligned with its travel direction
+        const hSpeed = Math.hypot(this.drone.velocity.x, this.drone.velocity.z);
+        if (!this.isDragging && hSpeed > 1.5) {
+          const velYaw = Math.atan2(-this.drone.velocity.x, -this.drone.velocity.z);
+          let diff = velYaw - this.droneYaw;
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          // Only smoothly swing behind forward/sideways motion (don't flip violently when reversing straight back)
+          if (Math.abs(diff) < Math.PI * 0.65) {
+            this.droneYaw += diff * Math.min(1, dt * 2.4);
+          }
+        }
         const dist = this.cameraMode === 'eagle' ? 18 : 6.2;
         const fx = -Math.sin(this.droneYaw) * Math.cos(this.dronePitch);
         const fy = Math.sin(this.dronePitch);

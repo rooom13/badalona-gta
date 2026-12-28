@@ -115,6 +115,7 @@ export class SkyDome {
 
     this.mesh = new THREE.Mesh(geo, mat);
     this.mesh.frustumCulled = false;
+    this.mesh.renderOrder = -100;
     this.mesh.renderOrder = -10;
   }
 

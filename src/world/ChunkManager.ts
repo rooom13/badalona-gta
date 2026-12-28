@@ -52,6 +52,8 @@ export class ChunkManager {
 
   loadRadius = 1380;
   unloadRadius = 1880;
+  terrainSegments = 224;
+  distantChunkShadows = true;
   activeDrivableRoads: OSMRoad[] = [];
   activeNamedSegments: RoadSegment[] = [];
   activeDrivableSurfaces: THREE.Mesh[] = [];
@@ -85,6 +87,43 @@ export class ChunkManager {
     this.loadRealStreetDetails();
     this.loadTerrainFeatures();
     loadTrafficSignsImpl.call(this);
+  }
+
+  public applyGraphicsOptions(opts: {
+    loadRadius: number;
+    terrainSegments: number;
+    distantChunkShadows: boolean;
+  }) {
+    const segsChanged = this.terrainSegments !== opts.terrainSegments;
+    const shadowChanged = this.distantChunkShadows !== opts.distantChunkShadows;
+    this.loadRadius = opts.loadRadius;
+    this.unloadRadius = Math.max(opts.loadRadius + 380, 1320);
+    this.terrainSegments = opts.terrainSegments;
+    this.distantChunkShadows = opts.distantChunkShadows;
+
+    if (segsChanged && this.loaded.size > 0) {
+      // Rebuild loaded chunks in background with new terrain mesh density
+      const cached: { key: string; data: WorldChunkData }[] = [];
+      for (const [k, ch] of this.loaded.entries()) {
+        const data = this.jsonCache.get(k);
+        if (data) cached.push({ key: k, data });
+        this.disposeChunk(ch);
+        this.loaded.delete(k);
+      }
+      this.listsDirty = true;
+      for (const item of cached) {
+        this.loading.add(item.key);
+        this.buildQueue.push(item);
+      }
+    } else if (shadowChanged) {
+      for (const ch of this.loaded.values()) {
+        ch.group.traverse((o) => {
+          if (o instanceof THREE.Mesh && o.userData.isShadowCaster !== false) {
+            o.castShadow = this.distantChunkShadows;
+          }
+        });
+      }
+    }
   }
 
   public setProceduralVisible(visible: boolean) {
@@ -437,7 +476,14 @@ export class ChunkManager {
       const next = this.buildQueue.shift()!;
       this.loading.delete(next.key);
       if (!this.loaded.has(next.key)) {
-        const built = ChunkBuilder.build(next.data, cs, this.elevation, this.collider, this.mats);
+        const built = ChunkBuilder.build(
+          next.data,
+          cs,
+          this.elevation,
+          this.collider,
+          this.mats,
+          this.terrainSegments
+        );
         this.loaded.set(next.key, built);
         this.proceduralRoot.add(built.group);
         this.listsDirty = true;
@@ -445,6 +491,9 @@ export class ChunkManager {
     }
 
     // 3. Unload & dispose GPU resources for distant chunks beyond unloadRadius
+    //    and toggle castShadow on far chunks when distantChunkShadows is false
+    const pCx = Math.floor(playerX / cs);
+    const pCz = Math.floor(playerZ / cs);
     for (const [k, ch] of this.loaded.entries()) {
       const midX = (ch.cx + 0.5) * cs;
       const midZ = (ch.cz + 0.5) * cs;
@@ -452,6 +501,20 @@ export class ChunkManager {
         this.disposeChunk(ch);
         this.loaded.delete(k);
         this.listsDirty = true;
+        continue;
+      }
+      const isNear = Math.abs(ch.cx - pCx) <= 0 && Math.abs(ch.cz - pCz) <= 0;
+      const allowShadow = this.distantChunkShadows || isNear;
+      if ((ch.group.userData._shadowActive as boolean | undefined) !== allowShadow) {
+        ch.group.userData._shadowActive = allowShadow;
+        ch.group.traverse((o) => {
+          if (o instanceof THREE.Mesh && o.castShadow !== allowShadow) {
+            if (o.userData.baseCastShadow === undefined) {
+              o.userData.baseCastShadow = o.castShadow;
+            }
+            o.castShadow = allowShadow ? Boolean(o.userData.baseCastShadow) : false;
+          }
+        });
       }
     }
   }

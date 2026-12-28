@@ -112,8 +112,15 @@ export class Drone {
     this.yaw = input.yaw;
     this.pitch = input.pitch;
 
-    const maxSpeed = (input.turbo ? 140 : 45) * this.speedScale;
-    const vertSpeed = (input.turbo ? 65 : 24) * Math.max(0.4, Math.min(5.0, this.speedScale));
+    const maxSpeed = (input.turbo ? 555.56 : 555.56) * this.speedScale; // 555.56 m/s = 2000 km/h top speed
+    const vertSpeed = (input.turbo ? 120 : 48) * Math.max(0.4, Math.min(5.0, this.speedScale));
+
+    // Deep progressive curve so flying slowly around streets/landmarks is effortless,
+    // and full 2000 km/h requires stretching the stick all the way to the limit:
+    //   30% -> ~16 km/h | 50% -> ~125 km/h | 70% -> ~480 km/h | 100% -> 2000 km/h
+    const curvedFwd = Math.sign(input.forward) * Math.pow(Math.abs(input.forward), 4.0);
+    const curvedRight = Math.sign(input.right) * Math.pow(Math.abs(input.right), 3.0);
+    const curvedUp = Math.sign(input.up) * Math.pow(Math.abs(input.up), 2.4);
 
     // Horizontal movement along drone yaw
     const fx = -Math.sin(this.yaw);
@@ -121,9 +128,9 @@ export class Drone {
     const rx = Math.cos(this.yaw);
     const rz = -Math.sin(this.yaw);
 
-    const targetVx = (fx * input.forward + rx * input.right) * maxSpeed;
-    const targetVz = (fz * input.forward + rz * input.right) * maxSpeed;
-    const targetVy = input.up * vertSpeed;
+    const targetVx = (fx * curvedFwd + rx * curvedRight) * maxSpeed;
+    const targetVz = (fz * curvedFwd + rz * curvedRight) * maxSpeed;
+    const targetVy = curvedUp * vertSpeed;
 
     const prevVx = this.velocity.x;
     const prevVy = this.velocity.y;

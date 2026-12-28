@@ -82,9 +82,18 @@
             <button id="btn-lights" title="Luces: Apagadas / Normales / Largas (L)">💡 Off</button>
             <button id="btn-cam" title="Cambiar cámara (C)">🎥 3ª Pers.</button>
             <button id="btn-audio" title="Activar/silenciar sonido (M)">🔊</button>
+            <button id="btn-settings" title="Ajustes gráficos y rendimiento">⚙️</button>
             <button id="btn-help" title="Mostrar controles (H / ?)">?</button>
           </div>
           <div class="fps-badge" id="hud-fps">60 FPS</div>
+          <div class="perf-metrics-box hidden" id="perf-metrics-box">
+            <span id="pm-fps">60 FPS</span>
+            <span id="pm-ms">16.6 ms</span>
+            <span id="pm-calls">0 calls</span>
+            <span id="pm-tris">0k tris</span>
+            <span id="pm-chunks">0 chunks</span>
+            <span id="pm-mem"></span>
+          </div>
         </div>
 
         <!-- Center interaction prompt (Enter/Exit car) -->
@@ -285,6 +294,13 @@
               <circle cx="80" cy="80" r="21" fill="url(#wheel-hub-grad)" stroke="rgba(248,250,252,0.4)" stroke-width="2" />
               <text x="80" y="84" text-anchor="middle" fill="#f59e0b" font-size="11" font-weight="900" letter-spacing="1">GT</text>
             </svg>
+            <div id="drone-left-pad" class="gamepad-stick-base hidden" aria-hidden="true">
+              <span class="stick-arrow up">▲</span>
+              <span class="stick-arrow down">▼</span>
+              <span class="stick-arrow left">◄</span>
+              <span class="stick-arrow right">►</span>
+              <div id="drone-left-knob" class="gamepad-stick-knob"></div>
+            </div>
             <div class="touch-wheel-hint">◀ VOLANTE ▶</div>
           </div>
 
@@ -301,7 +317,15 @@
               <button id="touch-gear-down" class="touch-chip chip-gear">Q -</button>
               <button id="touch-gear-up" class="touch-chip chip-gear">E +</button>
             </div>
-            <div class="touch-pedals-row">
+            <div id="touch-drone-alt" class="touch-drone-alt hidden" aria-label="Joystick de altura del dron">
+              <div class="gamepad-stick-base stick-alt">
+                <span class="stick-arrow up">▲</span>
+                <span class="stick-arrow down">▼</span>
+                <div id="touch-drone-alt-knob" class="gamepad-stick-knob knob-alt"></div>
+              </div>
+              <div class="drone-alt-hint">ALTURA</div>
+            </div>
+            <div class="touch-pedals-row" id="touch-pedals-row">
               <button id="touch-drift" class="touch-pedal pedal-drift">
                 <span class="pedal-icon">⚡</span>
                 <span class="pedal-label">DRIFT</span>
@@ -317,6 +341,71 @@
                 <span class="pedal-label">FRENO</span>
               </button>
             </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Graphics & Performance Settings Modal -->
+      <div id="settings-modal" class="hidden">
+        <div class="help-card settings-card">
+          <div class="help-header">
+            <h2>⚙️ Ajustes Gráficos</h2>
+            <button id="btn-close-settings">✕</button>
+          </div>
+          <div class="settings-presets">
+            <button class="preset-btn" data-preset="mobile">📱 Móvil Fluido</button>
+            <button class="preset-btn" data-preset="balanced">⚖️ Equilibrado</button>
+            <button class="preset-btn" data-preset="ultra">🖥️ Ultra PC</button>
+          </div>
+          <div class="settings-grid">
+            <label class="setting-row">
+              <span>Resolución (Pixel Ratio)</span>
+              <select id="set-pixel-ratio">
+                <option value="0.75">0.75× (Máx. FPS)</option>
+                <option value="1">1.0× (Móvil recomendado)</option>
+                <option value="1.25">1.25×</option>
+                <option value="1.5">1.5×</option>
+                <option value="2">2.0× (Nítido)</option>
+              </select>
+            </label>
+            <label class="setting-row">
+              <span>Detalle malla terreno</span>
+              <select id="set-terrain-segs">
+                <option value="64">64×64 (Ligero)</option>
+                <option value="96">96×96 (Móvil recomendado)</option>
+                <option value="128">128×128 (Equilibrado)</option>
+                <option value="160">160×160 (Alto)</option>
+                <option value="224">224×224 (Ultra LiDAR)</option>
+              </select>
+            </label>
+            <label class="setting-row">
+              <span>Calidad de sombras</span>
+              <select id="set-shadow-quality">
+                <option value="off">Desactivadas (Máx. FPS)</option>
+                <option value="low">Baja (512 px)</option>
+                <option value="medium">Media (1024 px · Móvil)</option>
+                <option value="high">Alta (2048 px · PC)</option>
+              </select>
+            </label>
+            <label class="setting-row">
+              <span>Radio carga chunks: <strong id="val-load-radius">980 m</strong></span>
+              <input id="set-load-radius" type="range" min="880" max="1550" step="50" />
+            </label>
+            <label class="setting-row">
+              <span>Distancia de visión: <strong id="val-draw-dist">1650 m</strong></span>
+              <input id="set-draw-dist" type="range" min="1300" max="2800" step="100" />
+            </label>
+            <label class="setting-row setting-check">
+              <span>Sombras en chunks lejanos</span>
+              <input id="set-distant-shadows" type="checkbox" />
+            </label>
+            <label class="setting-row setting-check">
+              <span>Mostrar FPS y métricas de rendimiento</span>
+              <input id="set-show-metrics" type="checkbox" />
+            </label>
+          </div>
+          <div class="help-footer">
+            Ortofotos aéreas ICGC se mantienen siempre en máxima calidad (<strong>2048×2048</strong>). Los cambios se guardan automáticamente.
           </div>
         </div>
       </div>

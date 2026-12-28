@@ -14,6 +14,7 @@ export interface MobileInputState {
   active: boolean;
   steer: number; // -1 (right) .. +1 (left)
   moveY: number; // -1 (back) .. +1 (forward) for foot/drone stick
+  droneAlt: number; // -1 (descend) .. +1 (ascend) for right drone joystick
   throttle: number; // 0..1
   brake: number; // 0..1
   handbrake: boolean;
@@ -33,6 +34,7 @@ export class MobileControls {
     active: false,
     steer: 0,
     moveY: 0,
+    droneAlt: 0,
     throttle: 0,
     brake: 0,
     handbrake: false,
@@ -44,6 +46,8 @@ export class MobileControls {
   private rootEl = document.getElementById('mobile-controls')!;
   private wheelZone = document.getElementById('touch-wheel-zone')!;
   private wheelSvg = document.getElementById('touch-wheel-svg')!;
+  private droneLeftPad = document.getElementById('drone-left-pad')!;
+  private droneLeftKnob = document.getElementById('drone-left-knob')!;
   private wheelHintEl = this.wheelZone.querySelector('.touch-wheel-hint') as HTMLElement;
   private btnGas = document.getElementById('touch-gas')!;
   private gasFillEl = document.getElementById('touch-gas-fill')!;
@@ -57,12 +61,16 @@ export class MobileControls {
   private btnEnter = document.getElementById('touch-enter')!;
   private btnFlip = document.getElementById('touch-flip')!;
   private btnCam = document.getElementById('touch-cam')!;
+  private pedalsRowEl = document.getElementById('touch-pedals-row')!;
+  private droneAltZone = document.getElementById('touch-drone-alt')!;
+  private droneAltKnob = document.getElementById('touch-drone-alt-knob')!;
 
   private wheelPointerId: number | null = null;
   private wheelCenterX = 0;
   private wheelCenterY = 0;
   private lastGasTapTime = 0;
   private sportMode = false;
+  private inDrone = false;
   private tiltEnabled = false;
   private tiltListenerBound = false;
   private tiltNeutralDeg: number | null = null;
@@ -75,6 +83,7 @@ export class MobileControls {
     this.detectAndEnable();
     this.bindSteeringWheel();
     this.bindPedals();
+    this.bindDroneAltStick();
     this.bindActionButtons();
   }
 
@@ -107,21 +116,29 @@ export class MobileControls {
 
   private bindSteeringWheel() {
     const updateFromPoint = (clientX: number, clientY: number) => {
-      const maxRadius = 62;
+      // Longer throw (96px) in drone mode so the thumb has to stretch further for max 2000 km/h speed
+      const maxRadius = this.inDrone ? 96 : 62;
       const dx = clientX - this.wheelCenterX;
       const dy = clientY - this.wheelCenterY;
       // Vehicle steer: +1 = left, -1 = right
       const steer = Math.max(-1, Math.min(1, -dx / maxRadius));
       const moveY = Math.max(-1, Math.min(1, -dy / maxRadius));
       this.state.steer = Math.abs(steer) < 0.06 ? 0 : steer;
-      this.state.moveY = Math.abs(moveY) < 0.12 ? 0 : moveY;
+      this.state.moveY = Math.abs(moveY) < 0.08 ? 0 : moveY;
       this.wheelSvg.style.transform = `rotate(${(-this.state.steer * 130).toFixed(1)}deg)`;
+
+      // Move 2D gamepad thumbstick knob inside circular well (clamped to max visual radius 32px)
+      const dist = Math.hypot(dx, dy);
+      const maxKnob = 32;
+      const scale = dist > maxKnob ? maxKnob / dist : 1;
+      this.droneLeftKnob.style.transform = `translate(${(dx * scale).toFixed(1)}px, ${(dy * scale).toFixed(1)}px)`;
     };
 
     const releaseWheel = () => {
       this.wheelPointerId = null;
       this.state.moveY = 0;
       this.wheelZone.classList.remove('grabbing');
+      this.droneLeftKnob.style.transform = 'translate(0px, 0px)';
       if (!this.tiltEnabled) {
         this.state.steer = 0;
         this.wheelSvg.style.transform = 'rotate(0deg)';
@@ -256,6 +273,53 @@ export class MobileControls {
 
     this.bindHoldButton(this.btnDrift, (pressed) => {
       this.state.handbrake = pressed;
+    });
+  }
+
+  private bindDroneAltStick() {
+    let altPointerId: number | null = null;
+    let centerY = 0;
+    const maxTravel = 32;
+
+    const updateFromY = (clientY: number) => {
+      const dy = Math.max(-maxTravel, Math.min(maxTravel, clientY - centerY));
+      const val = -dy / maxTravel; // drag UP => +1 (ascend), drag DOWN => -1 (descend)
+      this.state.droneAlt = Math.abs(val) < 0.1 ? 0 : val;
+      this.droneAltKnob.style.transform = `translateY(${dy.toFixed(1)}px)`;
+    };
+
+    const release = () => {
+      altPointerId = null;
+      this.state.droneAlt = 0;
+      this.droneAltZone.classList.remove('grabbing');
+      this.droneAltKnob.style.transform = 'translateY(0px)';
+    };
+
+    this.droneAltZone.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      this.callbacks.onUnlockAudio();
+      if (altPointerId !== null) return;
+      altPointerId = e.pointerId;
+      this.droneAltZone.setPointerCapture(e.pointerId);
+      const rect = this.droneAltZone.querySelector('.gamepad-stick-base')!.getBoundingClientRect();
+      centerY = rect.top + rect.height * 0.5;
+      this.droneAltZone.classList.add('grabbing');
+      updateFromY(e.clientY);
+    });
+
+    this.droneAltZone.addEventListener('pointermove', (e) => {
+      if (e.pointerId !== altPointerId) return;
+      e.preventDefault();
+      updateFromY(e.clientY);
+    });
+
+    this.droneAltZone.addEventListener('pointerup', (e) => {
+      if (e.pointerId !== altPointerId) return;
+      release();
+    });
+    this.droneAltZone.addEventListener('pointercancel', (e) => {
+      if (e.pointerId !== altPointerId) return;
+      release();
     });
   }
 
@@ -425,6 +489,7 @@ export class MobileControls {
   public syncMode(inVehicle: boolean, inDrone: boolean, sportMode: boolean, flipped: boolean) {
     if (!this.state.active) return;
     this.sportMode = sportMode;
+    this.inDrone = inDrone;
     if (!sportMode && this.state.turbo) {
       this.state.turbo = false;
       this.btnGas.classList.remove('turbo-on');
@@ -440,18 +505,23 @@ export class MobileControls {
     this.btnSport.classList.toggle('sport-on', sportMode);
     this.btnSport.textContent = sportMode ? 'SPORT' : 'NORMAL';
 
+    this.pedalsRowEl.classList.toggle('hidden', inDrone);
+    this.droneAltZone.classList.toggle('hidden', !inDrone);
+    this.wheelSvg.classList.toggle('hidden', inDrone);
+    this.droneLeftPad.classList.toggle('hidden', !inDrone);
+    this.wheelZone.classList.toggle('drone-stick-mode', inDrone);
+
     if (inDrone) {
-      this.btnGas.querySelector('.pedal-label')!.textContent = 'SUBIR';
-      this.btnBrake.classList.remove('hidden');
-      this.btnBrake.querySelector('.pedal-label')!.textContent = 'BAJAR';
-      this.btnDrift.querySelector('.pedal-label')!.textContent = 'TURBO';
+      if (this.wheelHintEl && !this.tiltEnabled) this.wheelHintEl.textContent = 'MOVER DRON';
     } else if (inVehicle) {
+      if (this.wheelHintEl && !this.tiltEnabled) this.wheelHintEl.textContent = '◀ VOLANTE ▶';
       this.btnGas.querySelector('.pedal-label')!.textContent = 'ACEL';
       this.btnBrake.classList.remove('hidden');
       this.btnBrake.querySelector('.pedal-label')!.textContent = 'FRENO';
       this.btnDrift.querySelector('.pedal-label')!.textContent = 'DRIFT';
       this.btnEnter.textContent = 'BAJAR';
     } else {
+      if (this.wheelHintEl && !this.tiltEnabled) this.wheelHintEl.textContent = '◀ MOVER ▶';
       this.btnGas.querySelector('.pedal-label')!.textContent = 'CORRER';
       this.btnBrake.classList.add('hidden');
       this.btnDrift.querySelector('.pedal-label')!.textContent = 'SALTAR';

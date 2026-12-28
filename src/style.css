@@ -1052,6 +1052,113 @@ kbd {
   color: #fef3c7;
 }
 
+.touch-drone-alt {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+}
+
+.gamepad-stick-base {
+  position: relative;
+  width: 128px;
+  height: 128px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 50% 50%, rgba(15, 23, 42, 0.92) 0%, rgba(2, 6, 23, 0.92) 66%, rgba(30, 41, 59, 0.85) 100%);
+  border: 2.5px solid rgba(148, 163, 184, 0.42);
+  box-shadow:
+    inset 0 6px 18px rgba(0, 0, 0, 0.85),
+    inset 0 0 0 6px rgba(255, 255, 255, 0.04),
+    0 8px 22px rgba(0, 0, 0, 0.5);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  backdrop-filter: blur(8px);
+}
+
+.gamepad-stick-base::before {
+  content: '';
+  position: absolute;
+  inset: 18px;
+  border-radius: 50%;
+  border: 1px dashed rgba(148, 163, 184, 0.22);
+  pointer-events: none;
+}
+
+.gamepad-stick-base.stick-alt {
+  border-color: rgba(56, 189, 248, 0.5);
+}
+
+.gamepad-stick-knob {
+  position: relative;
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 38% 32%, #475569 0%, #1e293b 52%, #0f172a 100%);
+  border: 2px solid rgba(226, 232, 240, 0.45);
+  box-shadow:
+    inset 0 4px 8px rgba(255, 255, 255, 0.16),
+    inset 0 -4px 10px rgba(0, 0, 0, 0.7),
+    0 8px 18px rgba(0, 0, 0, 0.72);
+  pointer-events: none;
+  transition: transform 0.05s linear;
+}
+
+.gamepad-stick-knob::after {
+  content: '';
+  position: absolute;
+  inset: 9px;
+  border-radius: 50%;
+  border: 2px solid rgba(15, 23, 42, 0.85);
+  background: radial-gradient(circle at 50% 45%, rgba(15, 23, 42, 0.65), rgba(51, 65, 85, 0.35));
+}
+
+.gamepad-stick-knob.knob-alt {
+  background: radial-gradient(circle at 38% 32%, #38bdf8 0%, #0284c7 55%, #0c4a6e 100%);
+  border-color: rgba(224, 242, 254, 0.72);
+}
+
+.gamepad-stick-knob.knob-alt::after {
+  border-color: rgba(12, 74, 110, 0.7);
+  background: radial-gradient(circle at 50% 45%, rgba(2, 132, 199, 0.6), rgba(186, 230, 253, 0.25));
+}
+
+.touch-wheel-zone.grabbing .gamepad-stick-base,
+.touch-drone-alt.grabbing .gamepad-stick-base {
+  border-color: rgba(56, 189, 248, 0.85);
+}
+
+.stick-arrow {
+  position: absolute;
+  font-size: 9px;
+  font-weight: 900;
+  color: rgba(226, 232, 240, 0.55);
+  pointer-events: none;
+  line-height: 1;
+}
+
+.stick-arrow.up { top: 8px; left: 50%; transform: translateX(-50%); }
+.stick-arrow.down { bottom: 8px; left: 50%; transform: translateX(-50%); }
+.stick-arrow.left { left: 9px; top: 50%; transform: translateY(-50%); }
+.stick-arrow.right { right: 9px; top: 50%; transform: translateY(-50%); }
+
+.drone-alt-hint {
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  color: rgba(186, 230, 253, 0.92);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.9);
+}
+
+.touch-wheel-zone.drone-stick-mode {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
 .touch-pedals-row {
   display: flex;
   align-items: flex-end;
@@ -1401,4 +1508,103 @@ body.is-mobile .pedal-drift {
 
 body.is-mobile #interact-prompt {
   bottom: 148px;
+}
+
+/* Graphics Settings Modal */
+#settings-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(2, 6, 23, 0.72);
+  backdrop-filter: blur(8px);
+  padding: 16px;
+}
+
+.settings-card {
+  width: min(460px, 100%);
+}
+
+.settings-presets {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.preset-btn {
+  padding: 8px 6px;
+  border-radius: 9px;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  background: rgba(30, 41, 59, 0.85);
+  color: #e2e8f0;
+  font-size: 11.5px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.preset-btn:hover {
+  border-color: #38bdf8;
+  background: rgba(14, 165, 233, 0.22);
+}
+
+.settings-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12.5px;
+  color: #e2e8f0;
+  font-weight: 600;
+}
+
+.setting-row select {
+  background: rgba(15, 23, 42, 0.95);
+  color: #f8fafc;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 8px;
+  padding: 6px 8px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.setting-row input[type='range'] {
+  width: 140px;
+  accent-color: #38bdf8;
+}
+
+.setting-check input[type='checkbox'] {
+  width: 18px;
+  height: 18px;
+  accent-color: #38bdf8;
+}
+
+.perf-metrics-box {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  padding: 6px 9px;
+  border-radius: 9px;
+  background: rgba(8, 14, 26, 0.78);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  color: #e0f2fe;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.25;
+  backdrop-filter: blur(8px);
+  pointer-events: none;
+}
+
+.perf-metrics-box span:empty {
+  display: none;
 }

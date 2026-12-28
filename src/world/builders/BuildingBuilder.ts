@@ -5,6 +5,8 @@ import { ElevationService } from '../ElevationService';
 import { SpatialGrid } from '../SpatialGrid';
 import type { SharedCityMaterials } from '../SharedMaterials';
 import { BADALONA_PALETTES } from '../Textures';
+// Landmark suppression disabled while models are iterated at /models
+// import { shouldSuppressBuildingForLandmark } from './BadalonaLandmarksBuilder';
 import {
   bufToGeo,
   hashString,
@@ -167,10 +169,6 @@ export function buildBuildings(
     const pts = b.p;
     if (pts.length < 3) continue;
 
-    if (!b.mh) {
-      collider.addBuilding(pts, chunkKey);
-    }
-
     let sumX = 0, sumZ = 0, minG = Infinity, maxG = -Infinity;
     for (const [x, z] of pts) {
       sumX += x;
@@ -181,6 +179,10 @@ export function buildBuildings(
     }
     const cx = sumX / pts.length;
     const cz = sumZ / pts.length;
+
+    if (!b.mh) {
+      collider.addBuilding(pts, chunkKey);
+    }
 
     const minH = b.mh || 0;
     // Deep foundation (-5.0m) ensures buildings on steep Dalt la Vila, Llefià & Santa Coloma hills never float!
