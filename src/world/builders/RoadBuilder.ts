@@ -4,6 +4,7 @@ import { ElevationService } from '../ElevationService';
 import { SpatialGrid } from '../SpatialGrid';
 import type { SharedCityMaterials } from '../SharedMaterials';
 import { createChunkICGCOrthophotoTexture, getTerrainDetailBumpTexture } from '../Textures';
+import type { UnderpassIndex } from './UnderpassHelper';
 import {
   addBoxToBuf,
   bufToGeo,
@@ -24,7 +25,8 @@ export function buildChunkTerrain(
   cz: number,
   chunkSize: number,
   elevation: ElevationService,
-  roads: OSMRoad[]
+  roads: OSMRoad[],
+  underpass?: UnderpassIndex
 ) {
   const minX = cx * chunkSize;
   const maxX = minX + chunkSize;
@@ -112,6 +114,40 @@ export function buildChunkTerrain(
       }
       h -= maxCarve;
     }
+    // Carve clean open portals under every highway/rail overpass (removes fake 2.5D LiDAR dirt walls!)
+    if (underpass && underpass.carveSegs.length > 0) {
+      const upSegs = underpass.carveSegs;
+      for (let c = 0; c < upSegs.length; c++) {
+        const s = upSegs[c];
+        const pad = s.halfW + 5.5;
+        const minSx = (s.ax < s.bx ? s.ax : s.bx) - pad;
+        const maxSx = (s.ax > s.bx ? s.ax : s.bx) + pad;
+        if (wx < minSx || wx > maxSx) continue;
+        const minSz = (s.az < s.bz ? s.az : s.bz) - pad;
+        const maxSz = (s.az > s.bz ? s.az : s.bz) + pad;
+        if (wz < minSz || wz > maxSz) continue;
+
+        const abx = s.bx - s.ax;
+        const abz = s.bz - s.az;
+        const lenSq = abx * abx + abz * abz;
+        let t = lenSq > 1e-4 ? ((wx - s.ax) * abx + (wz - s.az) * abz) / lenSq : 0;
+        t = t < 0 ? 0 : t > 1 ? 1 : t;
+        const dist = Math.hypot(wx - (s.ax + t * abx), wz - (s.az + t * abz));
+        const innerR = s.halfW + 1.5;
+        const outerR = s.halfW + 4.8;
+        if (dist < outerR) {
+          const targetFloor = s.y0 + (s.y1 - s.y0) * t - 0.14;
+          if (dist <= innerR) {
+            if (targetFloor < h) h = targetFloor;
+          } else {
+            const f = (dist - innerR) / (outerR - innerR);
+            const smooth = f * f * (3 - 2 * f);
+            const blended = targetFloor + (h - targetFloor) * smooth;
+            if (blended < h) h = blended;
+          }
+        }
+      }
+    }
     pos.setY(i, h);
   }
   geo.computeVertexNormals();
@@ -139,7 +175,8 @@ export function buildRoads(
   elevation: ElevationService,
   collider: SpatialGrid,
   mats: SharedCityMaterials,
-  group: THREE.Group
+  group: THREE.Group,
+  underpass?: UnderpassIndex
 ) {
   const asphaltBuf = makeBuf();
   const asphaltOneWayBuf = makeBuf();
@@ -679,7 +716,19 @@ export function buildRoads(
     const nPts = r.p.length;
     const gy = new Float64Array(nPts);
     for (let i = 0; i < nPts; i++) {
-      gy[i] = elevation.getHeight(r.p[i][0], r.p[i][1]);
+      let h = elevation.getHeight(r.p[i][0], r.p[i][1]);
+      if (r.br !== 1 && underpass) {
+        const i0 = Math.max(0, i - 1);
+        const i1 = Math.min(nPts - 1, i + 1);
+        const ldx = r.p[i1][0] - r.p[i0][0];
+        const ldz = r.p[i1][1] - r.p[i0][1];
+        const ll = Math.hypot(ldx, ldz);
+        if (ll > 0.05) {
+          const up = underpass.sampleUnderpassY(r.p[i][0], r.p[i][1], ldx / ll, ldz / ll);
+          if (up) h = up.cleanY;
+        }
+      }
+      gy[i] = h;
     }
     roadGroundY[rIdx] = gy;
 
@@ -722,59 +771,478 @@ export function buildRoads(
   }
 
   const sharedBridgeDeckY = new Map<string, number>();
+  const elevatedAbutmentY = new Map<string, number>();
   const roadBridgeVertY: (Float64Array | null)[] = new Array(nRoads).fill(null);
   const bridgeMinClearY = new Float64Array(nRoads).fill(-999);
 
-  // Pass 3A: Layer-1 viaducts & ramps (continuous viaducts first so interior merge nodes like [1.8,-183.8] have exact deck Y!)
-  for (let subPass = 0; subPass < 2; subPass++) {
-    for (let rIdx = 0; rIdx < nRoads; rIdx++) {
-      if (!isEffBridge[rIdx]) continue;
+  // Pass 3A: Unified Layer-1 Bridge-Chain Anti-Sag & Cross-Boundary Lookahead Solver!
+  // Solves split OSM br=1 ways together as continuous 1D viaduct chains so bridge decks NEVER plunge into
+  // valleys, underpasses, railways, or rivers where ICGC 2m LiDAR MDT filtered out the overhead bridge deck!
+  const ly1Bridges: number[] = [];
+  for (let rIdx = 0; rIdx < nRoads; rIdx++) {
+    if (!isEffBridge[rIdx]) continue;
+    const effLy = Math.max(1, data.roads[rIdx].ly || 1);
+    if (effLy > 1) continue;
+    ly1Bridges.push(rIdx);
+    const r = data.roads[rIdx];
+    const gy = roadGroundY[rIdx]!;
+    const nPts = r.p.length;
+    const vy = new Float64Array(nPts);
+    const g0 = bridgeStartOnGround[rIdx] === 1;
+    const gN = bridgeEndOnGround[rIdx] === 1;
+    const isCar = DRIVABLE_TYPES.has(r.t);
+    const sLift = surfaceLiftOf(r.t, isCar, r.t === 'cycleway');
+    // Motorway/trunk viaducts in ICGC LiDAR already sit on elevated embankments; keep nominal lift subtle (0.28m)
+    // so bridges flow seamlessly into connecting ground highways without a 1.5m rollercoaster step!
+    const nomLift = isMotorwayFamily(r.t) ? 0.28 : 3.4;
+
+    for (let i = 0; i < nPts; i++) {
+      const isGroundEnd = (i === 0 && g0) || (i === nPts - 1 && gN);
+      if (isGroundEnd) {
+        vy[i] = gy[i] + sLift;
+      } else {
+        const below = underpass ? underpass.sampleCarvedFloorBelow(r.p[i][0], r.p[i][1]) : null;
+        if (below) {
+          if (gy[i] >= below.floorY + 4.6) {
+            vy[i] = gy[i] + sLift + 0.14;
+          } else {
+            vy[i] = Math.max(gy[i] + sLift + nomLift, below.floorY + 5.2);
+          }
+        } else {
+          vy[i] = gy[i] + sLift + nomLift;
+        }
+      }
+    }
+    roadBridgeVertY[rIdx] = vy;
+  }
+
+  // Link collinear layer-1 bridge ways into continuous chains across shared endpoints
+  interface BrEp {
+    rIdx: number;
+    atStart: boolean;
+    ux: number; // unit vector pointing OUTWARD from the bridge at this endpoint
+    uz: number;
+  }
+  const brEpBuckets = new Map<string, BrEp[]>();
+  const addBrEp = (x: number, z: number, ep: BrEp) => {
+    const k = vKey(x, z);
+    let arr = brEpBuckets.get(k);
+    if (!arr) {
+      arr = [];
+      brEpBuckets.set(k, arr);
+    }
+    arr.push(ep);
+  };
+  for (const rIdx of ly1Bridges) {
+    const pts = data.roads[rIdx].p;
+    const n = pts.length;
+    const d0x = pts[0][0] - pts[1][0];
+    const d0z = pts[0][1] - pts[1][1];
+    const l0 = Math.hypot(d0x, d0z);
+    if (l0 > 0.05) {
+      addBrEp(pts[0][0], pts[0][1], { rIdx, atStart: true, ux: d0x / l0, uz: d0z / l0 });
+    }
+    const dNx = pts[n - 1][0] - pts[n - 2][0];
+    const dNz = pts[n - 1][1] - pts[n - 2][1];
+    const lN = Math.hypot(dNx, dNz);
+    if (lN > 0.05) {
+      addBrEp(pts[n - 1][0], pts[n - 1][1], { rIdx, atStart: false, ux: dNx / lN, uz: dNz / lN });
+    }
+  }
+
+  const epTag = (rIdx: number, atStart: boolean) => `${rIdx}:${atStart ? 0 : 1}`;
+  const bestMate = new Map<string, BrEp>();
+  for (const arr of brEpBuckets.values()) {
+    if (arr.length < 2) continue;
+    for (let i = 0; i < arr.length; i++) {
+      const a = arr[i];
+      let bestDot = -0.55; // require smooth collinear continuation (< ~56 deg bend)
+      let bestB: BrEp | null = null;
+      for (let j = 0; j < arr.length; j++) {
+        if (i === j) continue;
+        const b = arr[j];
+        if (b.rIdx === a.rIdx) continue;
+        const dot = a.ux * b.ux + a.uz * b.uz;
+        if (dot < bestDot) {
+          bestDot = dot;
+          bestB = b;
+        }
+      }
+      if (bestB) bestMate.set(epTag(a.rIdx, a.atStart), bestB);
+    }
+  }
+  const getCollinearMate = (rIdx: number, atStart: boolean): BrEp | null => {
+    const m = bestMate.get(epTag(rIdx, atStart));
+    if (!m) return null;
+    const back = bestMate.get(epTag(m.rIdx, m.atStart));
+    if (!back || back.rIdx !== rIdx || back.atStart !== atStart) return null;
+    return m;
+  };
+
+  const visitedBr = new Set<number>();
+  const MAX_BRIDGE_CHORD_SPAN = 175.0;
+
+  interface ChainNode {
+    x: number;
+    z: number;
+    s: number;
+    y: number;
+    gy: number;
+    isGround: boolean;
+    isVirtual: boolean;
+    sLift: number;
+    nomLift: number;
+    belowFloorY: number;
+    refs: { rIdx: number; vIdx: number }[];
+  }
+
+  for (const seedIdx of ly1Bridges) {
+    if (visitedBr.has(seedIdx)) continue;
+    // Walk backward from start of seedIdx to find chain start (avoiding closed loops)
+    let curIdx = seedIdx;
+    let curReversed = false;
+    const seenWalk = new Set<number>([curIdx]);
+    while (true) {
+      const mate = getCollinearMate(curIdx, !curReversed);
+      if (!mate || visitedBr.has(mate.rIdx) || seenWalk.has(mate.rIdx)) break;
+      seenWalk.add(mate.rIdx);
+      curIdx = mate.rIdx;
+      curReversed = mate.atStart; // enter mate at its non-connected end when walking forward
+    }
+
+    // Walk forward from chain start to assemble ordered segments
+    const chainSegs: { rIdx: number; reversed: boolean }[] = [];
+    while (true) {
+      visitedBr.add(curIdx);
+      chainSegs.push({ rIdx: curIdx, reversed: curReversed });
+      const mate = getCollinearMate(curIdx, curReversed);
+      if (!mate || visitedBr.has(mate.rIdx)) break;
+      curIdx = mate.rIdx;
+      curReversed = !mate.atStart;
+    }
+
+    // Flatten ordered segments into chain nodes with cumulative arc length s
+    const realNodes: ChainNode[] = [];
+    let cumS = 0;
+    for (let si = 0; si < chainSegs.length; si++) {
+      const { rIdx, reversed } = chainSegs[si];
       const r = data.roads[rIdx];
-      const effLy = Math.max(1, r.ly || 1);
-      if (effLy > 1) continue;
+      const gy = roadGroundY[rIdx]!;
+      const vy = roadBridgeVertY[rIdx]!;
+      const n = r.p.length;
       const g0 = bridgeStartOnGround[rIdx] === 1;
       const gN = bridgeEndOnGround[rIdx] === 1;
-      if (subPass === 0 && (g0 || gN)) continue;
-      if (subPass === 1 && !g0 && !gN) continue;
-
-      const gy = roadGroundY[rIdx]!;
-      const nPts = r.p.length;
-      const vy = new Float64Array(nPts);
       const isCar = DRIVABLE_TYPES.has(r.t);
       const sLift = surfaceLiftOf(r.t, isCar, r.t === 'cycleway');
-      const nomLift = isMotorwayFamily(r.t) ? 1.45 : 3.4;
+      const nomLift = isMotorwayFamily(r.t) ? 0.28 : 3.4;
 
-      if (!g0 && !gN) {
-        for (let i = 0; i < nPts; i++) {
-          const k = vKey(r.p[i][0], r.p[i][1]);
-          const prev = sharedBridgeDeckY.get(k);
-          const y = prev !== undefined ? Math.max(prev, gy[i] + sLift + nomLift) : gy[i] + sLift + nomLift;
-          vy[i] = y;
-          sharedBridgeDeckY.set(k, y);
+      for (let step = 0; step < n; step++) {
+        const vIdx = reversed ? n - 1 - step : step;
+        const [px, pz] = r.p[vIdx];
+        const isGnd = (vIdx === 0 && g0) || (vIdx === n - 1 && gN);
+        const below = underpass ? underpass.sampleCarvedFloorBelow(px, pz) : null;
+        const belowFY = below ? below.floorY : -999;
+
+        if (si > 0 && step === 0 && realNodes.length > 0) {
+          // Shared junction node with previous segment in chain
+          const prev = realNodes[realNodes.length - 1];
+          prev.y = Math.max(prev.y, vy[vIdx]);
+          prev.isGround = prev.isGround && isGnd;
+          if (belowFY > prev.belowFloorY) prev.belowFloorY = belowFY;
+          prev.refs.push({ rIdx, vIdx });
+          continue;
         }
-      } else {
-        const k0 = vKey(r.p[0][0], r.p[0][1]);
-        const kN = vKey(r.p[nPts - 1][0], r.p[nPts - 1][1]);
-        const yStart = g0 ? gy[0] + sLift : (sharedBridgeDeckY.get(k0) ?? gy[0] + sLift + nomLift);
-        const yEnd = gN ? gy[nPts - 1] + sLift : (sharedBridgeDeckY.get(kN) ?? gy[nPts - 1] + sLift + nomLift);
-        const cum = roadCumLens[rIdx]!;
-        const tot = Math.max(1, roadTotalLens[rIdx]);
-        for (let i = 0; i < nPts; i++) {
-          const u = cum[i] / tot;
-          if (g0 && gN) {
-            const arch = Math.pow(Math.sin(Math.PI * Math.min(1, Math.max(0, u))), 0.7);
-            vy[i] = Math.max(gy[i] + sLift, yStart + (yEnd - yStart) * u) + nomLift * arch;
-          } else {
-            const sU = 0.35 * u + 0.65 * (u * u * (3 - 2 * u));
-            vy[i] = Math.max(gy[i] + sLift, yStart + (yEnd - yStart) * sU);
-          }
-          const ki = vKey(r.p[i][0], r.p[i][1]);
-          if ((!g0 && i === 0) || (!gN && i === nPts - 1) || (i > 0 && i < nPts - 1)) {
-            sharedBridgeDeckY.set(ki, Math.max(sharedBridgeDeckY.get(ki) ?? -999, vy[i]));
+        if (realNodes.length > 0) {
+          const prev = realNodes[realNodes.length - 1];
+          cumS += Math.hypot(px - prev.x, pz - prev.z);
+        }
+        realNodes.push({
+          x: px,
+          z: pz,
+          s: cumS,
+          y: vy[vIdx],
+          gy: gy[vIdx],
+          isGround: isGnd,
+          isVirtual: false,
+          sLift,
+          nomLift,
+          belowFloorY: belowFY,
+          refs: [{ rIdx, vIdx }],
+        });
+      }
+    }
+
+    if (realNodes.length < 2) continue;
+    const chainIsMotorway = chainSegs.some(({ rIdx }) => isMotorwayFamily(data.roads[rIdx].t));
+
+    // Propagate mid-segment underpass floor clearance (t = 0.25, 0.5, 0.75) into chain nodes
+    // so long bridge spans clear transverse streets cleanly WITHOUT discontinuous per-substep cliffs!
+    if (underpass) {
+      for (let k = 0; k < realNodes.length - 1; k++) {
+        const a = realNodes[k];
+        const b = realNodes[k + 1];
+        for (const t of [0.25, 0.5, 0.75]) {
+          const mx = a.x + (b.x - a.x) * t;
+          const mz = a.z + (b.z - a.z) * t;
+          const bel = underpass.sampleCarvedFloorBelow(mx, mz);
+          if (bel) {
+            const reqY = bel.floorY + 5.2;
+            if (!a.isGround && reqY > a.y) a.y = reqY;
+            if (!b.isGround && reqY > b.y) b.y = reqY;
+            if (bel.floorY > a.belowFloorY) a.belowFloorY = bel.floorY;
+            if (bel.floorY > b.belowFloorY) b.belowFloorY = bel.floorY;
           }
         }
       }
-      roadBridgeVertY[rIdx] = vy;
+    }
+
+    // For bridges with BOTH chain ends grounded (e.g. street overpasses/ravine bridges), smooth arch ONLY
+    // when abutments are near ground level (never add a rollercoaster hump on top of already-high banks!)
+    const firstN = realNodes[0];
+    const lastN = realNodes[realNodes.length - 1];
+    const totalChainS = Math.max(1, lastN.s - firstN.s);
+    if (firstN.isGround && lastN.isGround && realNodes.length >= 3) {
+      for (let k = 1; k < realNodes.length - 1; k++) {
+        const nd = realNodes[k];
+        const u = (nd.s - firstN.s) / totalChainS;
+        const yBaseChord = firstN.y + (lastN.y - firstN.y) * u;
+        const minClear = nd.belowFloorY > -900 ? nd.belowFloorY + 5.2 : -999;
+        if (yBaseChord >= nd.gy + 2.2) {
+          // High-bank bridge: span cleanly along chord without artificial arch hump
+          nd.y = Math.max(yBaseChord, minClear, nd.gy + nd.sLift + 0.14);
+        } else {
+          const arch = Math.pow(Math.sin(Math.PI * Math.min(1, Math.max(0, u))), 0.7);
+          const alreadyElev = nd.belowFloorY > -900 && nd.gy >= nd.belowFloorY + 4.6;
+          const effArch = alreadyElev ? 0.14 : nd.nomLift * arch;
+          nd.y = Math.max(Math.max(nd.gy + nd.sLift, yBaseChord) + effArch, minClear);
+        }
+      }
+    }
+
+    // Virtual approach & cross-chunk-boundary lookahead anchors:
+    //  - For grounded abutments (isGround=true): samples 12..36m onto the connecting ground road so a blurred LiDAR
+    //    abutment lip (e.g. C-31 @ 810.5,-1062.6 reading 31.0m instead of 33.5m) NEVER creates a V-notch!
+    //  - For dangling ends (!isGround): samples 20..75m ahead in global LiDAR to bridge chunk boundaries cleanly.
+    const allNodes: ChainNode[] = [];
+    {
+      const n1 = realNodes[1];
+      const odx = firstN.x - n1.x;
+      const odz = firstN.z - n1.z;
+      const ol = Math.hypot(odx, odz);
+      if (ol > 0.1) {
+        const ux = odx / ol;
+        const uz = odz / ol;
+        const virtStart: ChainNode[] = [];
+        if (firstN.isGround) {
+          const gDists = chainIsMotorway ? [12, 24, 36] : [10, 20];
+          for (const d of gDists) {
+            const lx = firstN.x + ux * d;
+            const lz = firstN.z + uz * d;
+            const lh = elevation.getHeight(lx, lz);
+            virtStart.push({
+              x: lx,
+              z: lz,
+              s: -d,
+              y: lh + firstN.sLift,
+              gy: lh,
+              isGround: true,
+              isVirtual: true,
+              sLift: firstN.sLift,
+              nomLift: 0,
+              belowFloorY: -999,
+              refs: [],
+            });
+          }
+        } else {
+          let prevH = firstN.gy;
+          for (const d of [20, 35, 50, 65, 75]) {
+            const lx = firstN.x + ux * d;
+            const lz = firstN.z + uz * d;
+            const lh = elevation.getHeight(lx, lz);
+            const ly = lh + firstN.sLift;
+            if (ly > firstN.y + 0.8) {
+              virtStart.push({
+                x: lx,
+                z: lz,
+                s: -d,
+                y: ly,
+                gy: lh,
+                isGround: true,
+                isVirtual: true,
+                sLift: firstN.sLift,
+                nomLift: 0,
+                belowFloorY: -999,
+                refs: [],
+              });
+              if (lh - prevH < 1.2) break;
+            }
+            prevH = lh;
+          }
+        }
+        for (let vi = virtStart.length - 1; vi >= 0; vi--) allNodes.push(virtStart[vi]);
+      }
+    }
+
+    for (const nd of realNodes) allNodes.push(nd);
+
+    {
+      const nPrev = realNodes[realNodes.length - 2];
+      const odx = lastN.x - nPrev.x;
+      const odz = lastN.z - nPrev.z;
+      const ol = Math.hypot(odx, odz);
+      if (ol > 0.1) {
+        const ux = odx / ol;
+        const uz = odz / ol;
+        if (lastN.isGround) {
+          const gDists = chainIsMotorway ? [12, 24, 36] : [10, 20];
+          for (const d of gDists) {
+            const lx = lastN.x + ux * d;
+            const lz = lastN.z + uz * d;
+            const lh = elevation.getHeight(lx, lz);
+            allNodes.push({
+              x: lx,
+              z: lz,
+              s: lastN.s + d,
+              y: lh + lastN.sLift,
+              gy: lh,
+              isGround: true,
+              isVirtual: true,
+              sLift: lastN.sLift,
+              nomLift: 0,
+              belowFloorY: -999,
+              refs: [],
+            });
+          }
+        } else {
+          let prevH = lastN.gy;
+          for (const d of [20, 35, 50, 65, 75]) {
+            const lx = lastN.x + ux * d;
+            const lz = lastN.z + uz * d;
+            const lh = elevation.getHeight(lx, lz);
+            const ly = lh + lastN.sLift;
+            if (ly > lastN.y + 0.8) {
+              allNodes.push({
+                x: lx,
+                z: lz,
+                s: lastN.s + d,
+                y: ly,
+                gy: lh,
+                isGround: true,
+                isVirtual: true,
+                sLift: lastN.sLift,
+                nomLift: 0,
+                belowFloorY: -999,
+                refs: [],
+              });
+              if (lh - prevH < 1.2) break;
+            }
+            prevH = lh;
+          }
+        }
+      }
+    }
+
+    // Upper-Chord Anti-Sag Pass (<= 175m span): lifts ANY real bridge vertex (including blurred grounded abutments!)
+    // sagging into a LiDAR dip up to the straight chord between higher supports / clean ground approaches!
+    const totalN = allNodes.length;
+    const solvedY = new Float64Array(totalN);
+    for (let k = 0; k < totalN; k++) solvedY[k] = allNodes[k].y;
+
+    for (let k = 0; k < totalN; k++) {
+      const nd = allNodes[k];
+      if (nd.isVirtual) continue;
+      let bestY = solvedY[k];
+      for (let a = k - 1; a >= 0; a--) {
+        const dLeft = nd.s - allNodes[a].s;
+        if (dLeft > MAX_BRIDGE_CHORD_SPAN) break;
+        if (dLeft < 0.5) continue;
+        const ya = allNodes[a].y;
+        for (let b = k + 1; b < totalN; b++) {
+          const span = allNodes[b].s - allNodes[a].s;
+          if (span > MAX_BRIDGE_CHORD_SPAN) break;
+          const frac = dLeft / span;
+          const yChord = ya + (allNodes[b].y - ya) * frac;
+          if (yChord > bestY) bestY = yChord;
+        }
+      }
+      solvedY[k] = bestY;
+    }
+
+    // Motorway vertical-curve smoothing: iron out short-wavelength grade kinks along highway viaducts
+    // while strictly preserving minimum terrain & underpass clearance!
+    if (chainIsMotorway && totalN >= 3) {
+      const minFloorY = new Float64Array(totalN);
+      for (let k = 0; k < totalN; k++) {
+        const nd = allNodes[k];
+        minFloorY[k] = Math.max(
+          nd.gy + nd.sLift,
+          nd.belowFloorY > -900 ? nd.belowFloorY + 5.2 : -999
+        );
+      }
+      for (let iter = 0; iter < 4; iter++) {
+        const nextY = Float64Array.from(solvedY);
+        for (let k = 1; k < totalN - 1; k++) {
+          if (allNodes[k].isVirtual) continue;
+          const d0 = Math.max(0.5, allNodes[k].s - allNodes[k - 1].s);
+          const d1 = Math.max(0.5, allNodes[k + 1].s - allNodes[k].s);
+          const yLine = (solvedY[k - 1] * d1 + solvedY[k + 1] * d0) / (d0 + d1);
+          const smoothed = solvedY[k] * 0.65 + yLine * 0.35;
+          nextY[k] = Math.max(minFloorY[k], smoothed);
+        }
+        solvedY.set(nextY);
+      }
+    }
+
+    for (let k = 0; k < totalN; k++) {
+      const nd = allNodes[k];
+      if (nd.isVirtual) continue;
+      const yFinal = solvedY[k];
+      const vk = vKey(nd.x, nd.z);
+      if (nd.isGround) {
+        // Record lifted blurred abutments so Pass 3C smoothly blends the connecting ground road with concrete skirts!
+        if (yFinal > nd.gy + nd.sLift + 0.08) {
+          elevatedAbutmentY.set(vk, Math.max(elevatedAbutmentY.get(vk) ?? -999, yFinal));
+          abutmentZeroCushionNodes.add(vk);
+        }
+      } else {
+        sharedBridgeDeckY.set(vk, Math.max(sharedBridgeDeckY.get(vk) ?? -999, yFinal));
+      }
+      for (const ref of nd.refs) {
+        roadBridgeVertY[ref.rIdx]![ref.vIdx] = yFinal;
+      }
+    }
+  }
+
+  // Final sync pass: snap any layer-1 ramp/branch meeting a solved viaduct node to sharedBridgeDeckY & smooth-interpolate to ground end
+  for (const rIdx of ly1Bridges) {
+    const r = data.roads[rIdx];
+    const vy = roadBridgeVertY[rIdx]!;
+    const gy = roadGroundY[rIdx]!;
+    const nPts = r.p.length;
+    const g0 = bridgeStartOnGround[rIdx] === 1;
+    const gN = bridgeEndOnGround[rIdx] === 1;
+    const isCar = DRIVABLE_TYPES.has(r.t);
+    const sLift = surfaceLiftOf(r.t, isCar, r.t === 'cycleway');
+    let updated = false;
+    for (let i = 0; i < nPts; i++) {
+      const isGnd = (i === 0 && g0) || (i === nPts - 1 && gN);
+      if (isGnd) continue;
+      const sh = sharedBridgeDeckY.get(vKey(r.p[i][0], r.p[i][1]));
+      if (sh !== undefined && sh > vy[i] + 0.01) {
+        vy[i] = sh;
+        updated = true;
+      }
+    }
+    if (updated && g0 !== gN && nPts >= 3) {
+      const cum = roadCumLens[rIdx]!;
+      const tot = Math.max(1, roadTotalLens[rIdx]);
+      const yStart = vy[0];
+      const yEnd = vy[nPts - 1];
+      for (let i = 1; i < nPts - 1; i++) {
+        const u = cum[i] / tot;
+        const sU = 0.35 * u + 0.65 * (u * u * (3 - 2 * u));
+        vy[i] = Math.max(vy[i], gy[i] + sLift, yStart + (yEnd - yStart) * sU);
+      }
     }
   }
 
@@ -824,7 +1292,6 @@ export function buildRoads(
   };
 
   // Pass 3B: Layer-2+ overpasses (e.g. Carrer del General Weyler over C-31, Pont del Molinet, Nus de la Trinitat)
-  const elevatedAbutmentY = new Map<string, number>();
   const ly2Indices: number[] = [];
   for (let rIdx = 0; rIdx < nRoads; rIdx++) {
     if (!isEffBridge[rIdx]) continue;
@@ -893,9 +1360,13 @@ export function buildRoads(
     roadBridgeVertY[rIdx] = vy;
   }
 
-  // Pass 3C: Record exact 58m embankment approach lifts ONLY on non-bridge streets meeting an elevated layer-2+ bridge abutment
-  const roadEmbankStart = new Float64Array(nRoads);
-  const roadEmbankEnd = new Float64Array(nRoads);
+  // Pass 3C: Record exact target elevation on non-bridge roads meeting ANY elevated bridge abutment
+  // (layer-2+ embankments OR layer-1 blurred-LiDAR abutments!) using target-elevation blending so
+  // connecting highways glide smoothly without adding a fake hump when terrain climbs back up!
+  const roadAbutYStart = new Float64Array(nRoads).fill(-999);
+  const roadAbutYEnd = new Float64Array(nRoads).fill(-999);
+  const roadAbutLenStart = new Float64Array(nRoads);
+  const roadAbutLenEnd = new Float64Array(nRoads);
   if (elevatedAbutmentY.size > 0) {
     for (let rIdx = 0; rIdx < nRoads; rIdx++) {
       const r = data.roads[rIdx];
@@ -904,15 +1375,20 @@ export function buildRoads(
       const nPts = r.p.length;
       const isCar = DRIVABLE_TYPES.has(r.t);
       const sLift = surfaceLiftOf(r.t, isCar, r.t === 'cycleway');
+      const isMw = isMotorwayFamily(r.t);
       const k0 = vKey(r.p[0][0], r.p[0][1]);
       const kN = vKey(r.p[nPts - 1][0], r.p[nPts - 1][1]);
       const abut0 = elevatedAbutmentY.get(k0);
       const abutN = elevatedAbutmentY.get(kN);
-      if (abut0 !== undefined) {
-        roadEmbankStart[rIdx] = Math.max(0, abut0 - sLift - gy[0]);
+      if (abut0 !== undefined && abut0 > gy[0] + sLift + 0.04) {
+        roadAbutYStart[rIdx] = abut0;
+        const delta0 = abut0 - (gy[0] + sLift);
+        roadAbutLenStart[rIdx] = delta0 > 3.5 ? 58.0 : isMw ? 42.0 : 32.0;
       }
-      if (abutN !== undefined) {
-        roadEmbankEnd[rIdx] = Math.max(0, abutN - sLift - gy[nPts - 1]);
+      if (abutN !== undefined && abutN > gy[nPts - 1] + sLift + 0.04) {
+        roadAbutYEnd[rIdx] = abutN;
+        const deltaN = abutN - (gy[nPts - 1] + sLift);
+        roadAbutLenEnd[rIdx] = deltaN > 3.5 ? 58.0 : isMw ? 42.0 : 32.0;
       }
     }
   }
@@ -936,31 +1412,64 @@ export function buildRoads(
     ownLift: number,
     isCar: boolean,
     zeroCushWeight: number
-  ): { surfY: number; embLift: number; realG: number } => {
-    const realG = elevation.getHeight(px, pz);
-    // Smooth 5-point +/-10m longitudinal vertical curve filter (clamped to +/-28cm) to eliminate grade-change kinks
-    const hm2 = elevation.getHeight(px - txU * 10.0, pz - tzU * 10.0);
-    const hm1 = elevation.getHeight(px - txU * 5.0, pz - tzU * 5.0);
-    const hp1 = elevation.getHeight(px + txU * 5.0, pz + tzU * 5.0);
-    const hp2 = elevation.getHeight(px + txU * 10.0, pz + tzU * 10.0);
-    const smoothAvg = hm2 * 0.14 + hm1 * 0.22 + realG * 0.28 + hp1 * 0.22 + hp2 * 0.14;
-    const microDelta = Math.max(-0.28, Math.min(0.28, smoothAvg - realG));
-
-    const emb0 = roadEmbankStart[ownIdx];
-    const embN = roadEmbankEnd[ownIdx];
-    let embLift = 0;
-    if (emb0 > 0.02) {
-      const f = Math.max(0, 1 - distAlong / 58.0);
-      embLift += emb0 * f * f * (3 - 2 * f);
+  ): { surfY: number; embLift: number; realG: number; underpassBump: number; rawG: number } => {
+    const up = underpass ? underpass.sampleUnderpassY(px, pz, txU, tzU) : null;
+    if (up) {
+      // Road passes underneath an overhead bridge: stay laser-flat on clean interpolated floor (ignore 2.5D LiDAR deck bump!)
+      return {
+        surfY: up.cleanY + ownLift,
+        embLift: 0,
+        realG: up.cleanY,
+        underpassBump: up.bump,
+        rawG: up.rawY,
+      };
     }
-    if (embN > 0.02) {
-      const f = Math.max(0, 1 - (totLen - distAlong) / 58.0);
-      embLift += embN * f * f * (3 - 2 * f);
+
+    const realG = elevation.getHeight(px, pz);
+    const isMw = isMotorwayFamily(data.roads[ownIdx].t);
+    let microDelta = 0;
+    if (isMw) {
+      // Highway-grade +/-36m longitudinal vertical curve filter: irons out short LiDAR dips & bumps
+      // so motorways glide smoothly without ever clipping underground on crests!
+      const hm3 = elevation.getHeight(px - txU * 36.0, pz - tzU * 36.0);
+      const hm2 = elevation.getHeight(px - txU * 24.0, pz - tzU * 24.0);
+      const hm1 = elevation.getHeight(px - txU * 12.0, pz - tzU * 12.0);
+      const hp1 = elevation.getHeight(px + txU * 12.0, pz + tzU * 12.0);
+      const hp2 = elevation.getHeight(px + txU * 24.0, pz + tzU * 24.0);
+      const hp3 = elevation.getHeight(px + txU * 36.0, pz + tzU * 36.0);
+      const smoothAvg =
+        hm3 * 0.08 + hm2 * 0.13 + hm1 * 0.18 + realG * 0.22 + hp1 * 0.18 + hp2 * 0.13 + hp3 * 0.08;
+      microDelta = Math.max(-0.08, Math.min(1.6, smoothAvg - realG));
+    } else {
+      // Smooth 5-point +/-10m longitudinal vertical curve filter (clamped to +/-28cm) for urban streets
+      const hm2 = elevation.getHeight(px - txU * 10.0, pz - tzU * 10.0);
+      const hm1 = elevation.getHeight(px - txU * 5.0, pz - tzU * 5.0);
+      const hp1 = elevation.getHeight(px + txU * 5.0, pz + tzU * 5.0);
+      const hp2 = elevation.getHeight(px + txU * 10.0, pz + tzU * 10.0);
+      const smoothAvg = hm2 * 0.14 + hm1 * 0.22 + realG * 0.28 + hp1 * 0.22 + hp2 * 0.14;
+      microDelta = Math.max(-0.28, Math.min(0.28, smoothAvg - realG));
     }
 
     const edgeMax = Math.max(elevation.getHeight(lx, lz), elevation.getHeight(rx, rz));
     const crossCush = Math.min(0.14, Math.max(0, edgeMax - realG) * 0.35) * zeroCushWeight;
-    let surfY = realG + microDelta * zeroCushWeight + crossCush + embLift + ownLift;
+    let surfY = realG + microDelta * (isMw ? 1.0 : zeroCushWeight) + crossCush + ownLift;
+
+    // Target-elevation blending at elevated bridge abutments (eliminates BOTH V-notches AND approach humps!)
+    const abutY0 = roadAbutYStart[ownIdx];
+    const abutLen0 = roadAbutLenStart[ownIdx];
+    if (abutY0 > -900 && abutLen0 > 1 && distAlong < abutLen0) {
+      const f = Math.max(0, 1 - distAlong / abutLen0);
+      const w = f * f * (3 - 2 * f);
+      surfY = Math.max(surfY, abutY0 * w + surfY * (1 - w));
+    }
+    const abutYN = roadAbutYEnd[ownIdx];
+    const abutLenN = roadAbutLenEnd[ownIdx];
+    if (abutYN > -900 && abutLenN > 1 && totLen - distAlong < abutLenN) {
+      const f = Math.max(0, 1 - (totLen - distAlong) / abutLenN);
+      const w = f * f * (3 - 2 * f);
+      surfY = Math.max(surfY, abutYN * w + surfY * (1 - w));
+    }
+    const embLift = Math.max(0, surfY - (realG + ownLift));
 
     if (isCar && embLift < 0.12) {
       const gx = Math.floor(px / cellSz);
@@ -1005,7 +1514,7 @@ export function buildRoads(
       }
     }
 
-    return { surfY, embLift, realG };
+    return { surfY, embLift, realG, underpassBump: 0, rawG: realG };
   };
 
   // Track car-road junctions & bends to stamp smooth rounded asphalt discs BELOW lane markings
@@ -1162,7 +1671,7 @@ export function buildRoads(
     const smoothVertY = roadGroundY[rIdx]!;
     const solvedBridgeY = roadBridgeVertY[rIdx];
     const isMwFam = isMotorwayFamily(road.t);
-    const bridgeNomLift = effLayer >= 2 ? 4.8 + (effLayer - 2) * 4.2 : isMwFam ? 1.45 : 3.4;
+    const bridgeNomLift = effLayer >= 2 ? 4.8 + (effLayer - 2) * 4.2 : isMwFam ? 0.28 : 3.4;
 
     // Register surface car-road vertices into junctionNodes (placed 14mm BELOW road markings!)
     if (isCarRoad && !effBridge) {
@@ -1170,16 +1679,17 @@ export function buildRoads(
       for (let i = 0; i < nPts; i++) {
         const [jx, jz] = road.p[i];
         const jk = jNodeKey(jx, jz);
-        let emb = 0;
-        if (roadEmbankStart[rIdx] > 0.02) {
-          const f = Math.max(0, 1 - cum[i] / 58.0);
-          emb += roadEmbankStart[rIdx] * f * f * (3 - 2 * f);
+        let jy = smoothVertY[i] + surfaceLift;
+        if (roadAbutYStart[rIdx] > -900 && roadAbutLenStart[rIdx] > 1 && cum[i] < roadAbutLenStart[rIdx]) {
+          const f = Math.max(0, 1 - cum[i] / roadAbutLenStart[rIdx]);
+          const w = f * f * (3 - 2 * f);
+          jy = Math.max(jy, roadAbutYStart[rIdx] * w + jy * (1 - w));
         }
-        if (roadEmbankEnd[rIdx] > 0.02) {
-          const f = Math.max(0, 1 - (totalRoadLen - cum[i]) / 58.0);
-          emb += roadEmbankEnd[rIdx] * f * f * (3 - 2 * f);
+        if (roadAbutYEnd[rIdx] > -900 && roadAbutLenEnd[rIdx] > 1 && totalRoadLen - cum[i] < roadAbutLenEnd[rIdx]) {
+          const f = Math.max(0, 1 - (totalRoadLen - cum[i]) / roadAbutLenEnd[rIdx]);
+          const w = f * f * (3 - 2 * f);
+          jy = Math.max(jy, roadAbutYEnd[rIdx] * w + jy * (1 - w));
         }
-        const jy = smoothVertY[i] + emb + surfaceLift;
         const prev = junctionNodes.get(jk);
         const degInc = i === 0 || i === nPts - 1 ? 1 : 2;
         if (!prev) {
@@ -1319,6 +1829,19 @@ export function buildRoads(
       const dz = bz - az;
       const segLen = Math.hypot(dx, dz);
       if (segLen < 0.2) continue;
+
+      // Skip emitting duplicate bridge geometry for segments lying 100% outside this chunk (owned by neighbor chunk),
+      // while still advancing accumLen and keeping all vertices in Pass 3A for seamless cross-chunk continuity!
+      if (
+        effBridge &&
+        ((ax < chunkMinX && bx < chunkMinX) ||
+          (ax >= chunkMaxX && bx >= chunkMaxX) ||
+          (az < chunkMinZ && bz < chunkMinZ) ||
+          (az >= chunkMaxZ && bz >= chunkMaxZ))
+      ) {
+        accumLen += segLen;
+        continue;
+      }
 
       if (road.n) {
         namedSegments.push({ ax, az, bx, bz, name: road.n, type: road.t, width, length: segLen });
@@ -1698,36 +2221,40 @@ export function buildRoads(
         let realG1 = 0;
         let emb0 = 0;
         let emb1 = 0;
+        let upBump0 = 0;
+        let upBump1 = 0;
+        let rawG0 = 0;
+        let rawG1 = 0;
 
         if (effBridge && solvedBridgeY && totalRoadLen > 0.5) {
           realG0 = elevation.getHeight(x0, z0);
           realG1 = elevation.getHeight(x1, z1);
+          const below0 = underpass ? underpass.sampleCarvedFloorBelow(x0, z0) : null;
+          const below1 = underpass ? underpass.sampleCarvedFloorBelow(x1, z1) : null;
           const gStart = bridgeStartOnGround[rIdx] === 1;
           const gEnd = bridgeEndOnGround[rIdx] === 1;
-          const evalBridgeSubY = (segT: number, locG: number) => {
+          const evalBridgeSubY = (segT: number, locG: number, below: { floorY: number; bump: number } | null) => {
             const linV = solvedBridgeY[i] + (solvedBridgeY[i + 1] - solvedBridgeY[i]) * segT;
             if (effLayer >= 2) {
               return Math.max(linV, locG + surfaceLift, bridgeMinClearY[rIdx]);
             }
+            const alreadyElev = Boolean(below && locG >= below.floorY + 4.6);
             const u = Math.min(1, Math.max(0, (accumLen + segLen * segT) / totalRoadLen));
-            if (!gStart && !gEnd) {
-              return Math.max(linV, locG + surfaceLift + bridgeNomLift * 0.85);
-            }
             if (gStart && gEnd && nPts === 2) {
               const arch = Math.pow(Math.sin(Math.PI * u), 0.7);
-              return Math.max(locG + surfaceLift, linV) + bridgeNomLift * arch;
-            }
-            if (gStart !== gEnd && nPts === 2) {
-              const sU = 0.35 * u + 0.65 * (u * u * (3 - 2 * u));
               return Math.max(
-                locG + surfaceLift,
-                solvedBridgeY[0] + (solvedBridgeY[nPts - 1] - solvedBridgeY[0]) * sU
+                linV,
+                locG + surfaceLift + (alreadyElev ? 0.14 : bridgeNomLift * arch)
               );
             }
-            return Math.max(locG + surfaceLift, linV);
+            // All clearance & anti-sag constraints are already smoothly solved at chain vertices in Pass 3A!
+            // Linear interpolation between solved vertices guarantees ZERO per-substep kinks or staircase cliffs!
+            return Math.max(linV, locG + surfaceLift);
           };
-          yl0 = evalBridgeSubY(t0, realG0);
-          yl1 = evalBridgeSubY(t1, realG1);
+          yl0 = evalBridgeSubY(t0, realG0, below0);
+          yl1 = evalBridgeSubY(t1, realG1, below1);
+          if (below0) realG0 = below0.floorY;
+          if (below1) realG1 = below1.floorY;
         } else {
           const ev0 = evalSurfacePointY(
             x0, z0, l0x, l0z, r0x, r0z, txUnit, tzUnit,
@@ -1743,6 +2270,10 @@ export function buildRoads(
           realG1 = ev1.realG;
           emb0 = ev0.embLift;
           emb1 = ev1.embLift;
+          upBump0 = ev0.underpassBump;
+          upBump1 = ev1.underpassBump;
+          rawG0 = ev0.rawG;
+          rawG1 = ev1.rawG;
         }
 
         const yr0 = yl0;
@@ -1759,6 +2290,36 @@ export function buildRoads(
           r0x, yr0, r0z, l0x, yl0, l0z, l1x, yl1, l1z, r1x, yr1, r1z,
           0, 1, 0, 0, v0, 1, v1
         );
+
+        // Vertical concrete bridge-abutment retaining walls flanking the outer sides of carved underpass portals!
+        if (!effBridge && (upBump0 > 1.2 || upBump1 > 1.2)) {
+          const lWallMidX = (l0x + l1x) * 0.5 + nxUnit * 1.6;
+          const lWallMidZ = (l0z + l1z) * 0.5 + nzUnit * 1.6;
+          if (!overlapsCarSeg(lWallMidX, lWallMidZ, rIdx, 1.8, 'any') && !overlapsNonCarSeg(lWallMidX, lWallMidZ, rIdx, 1.4)) {
+            const top0 = Math.max(yl0 + 0.4, rawG0 + 0.35);
+            const top1 = Math.max(yl1 + 0.4, rawG1 + 0.35);
+            const wx0 = l0x + nxUnit * 1.2, wz0 = l0z + nzUnit * 1.2;
+            const wx1 = l1x + nxUnit * 1.2, wz1 = l1z + nzUnit * 1.2;
+            pushQuad(
+              structureBuf,
+              wx1, yl1 - 0.5, wz1, wx0, yl0 - 0.5, wz0, wx0, top0, wz0, wx1, top1, wz1,
+              -nxUnit, 0, -nzUnit, 0, 0, 1, 1
+            );
+          }
+          const rWallMidX = (r0x + r1x) * 0.5 - nxUnit * 1.6;
+          const rWallMidZ = (r0z + r1z) * 0.5 - nzUnit * 1.6;
+          if (!overlapsCarSeg(rWallMidX, rWallMidZ, rIdx, 1.8, 'any') && !overlapsNonCarSeg(rWallMidX, rWallMidZ, rIdx, 1.4)) {
+            const top0 = Math.max(yr0 + 0.4, rawG0 + 0.35);
+            const top1 = Math.max(yr1 + 0.4, rawG1 + 0.35);
+            const wx0 = r0x - nxUnit * 1.2, wz0 = r0z - nzUnit * 1.2;
+            const wx1 = r1x - nxUnit * 1.2, wz1 = r1z - nzUnit * 1.2;
+            pushQuad(
+              structureBuf,
+              wx0, yr0 - 0.5, wz0, wx1, yr1 - 0.5, wz1, wx1, top1, wz1, wx0, top0, wz0,
+              nxUnit, 0, nzUnit, 0, 0, 1, 1
+            );
+          }
+        }
 
         // Retaining embankment side skirts STRICTLY ONLY on layer-2+ bridge approach embankments!
         if (!effBridge && (emb0 > 0.30 || emb1 > 0.30)) {
@@ -1875,8 +2436,8 @@ export function buildRoads(
         }
 
         if (effBridge) {
-          const maxGuardH = isMwFam ? 0.78 : 0.88;
-          const maxDeckThick = isMwFam ? 0.58 : 0.68;
+          const maxGuardH = isMwFam ? 0.82 : 0.88;
+          const maxDeckThick = isMwFam ? 0.92 : 0.82;
           const clr0 = Math.max(0, yl0 - (realG0 + surfaceLift));
           const clr1 = Math.max(0, yl1 - (realG1 + surfaceLift));
           const tap0 = Math.min(1, clr0 / 1.1);
@@ -1925,9 +2486,14 @@ export function buildRoads(
           if (s === 0 && pillarPositions.length < 60) {
             const mx = (x0 + x1) * 0.5;
             const mz = (z0 + z1) * 0.5;
-            const groundY = elevation.getHeight(mx, mz);
+            const belowMid = underpass ? underpass.sampleCarvedFloorBelow(mx, mz) : null;
+            const groundY = belowMid ? belowMid.floorY : elevation.getHeight(mx, mz);
             const deckY = (yl0 + yl1) * 0.5 - (deckThick0 + deckThick1) * 0.5;
-            if (deckY - groundY > 1.3 && !overlapsCarSeg(mx, mz, rIdx, 1.2, 'any')) {
+            if (
+              deckY - groundY > 1.3 &&
+              !overlapsCarSeg(mx, mz, rIdx, 1.5, 'any') &&
+              !overlapsNonCarSeg(mx, mz, rIdx, 1.1)
+            ) {
               pillarPositions.push({ x: mx, y: groundY, z: mz, h: deckY - groundY });
             }
           }

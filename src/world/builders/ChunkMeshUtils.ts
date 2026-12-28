@@ -154,8 +154,10 @@ export const ROAD_WIDTHS: Record<string, number> = {
   cycleway: 2.8,
   steps: 3.0,
   motorway_link: 7.5,
+  trunk_link: 7.2,
   primary_link: 7.2,
   secondary_link: 6.8,
+  tertiary_link: 6.2,
 };
 
 export const DRIVABLE_TYPES = new Set([
@@ -167,6 +169,11 @@ export const DRIVABLE_TYPES = new Set([
   'unclassified',
   'residential',
   'living_street',
+  'motorway_link',
+  'trunk_link',
+  'primary_link',
+  'secondary_link',
+  'tertiary_link',
 ]);
 
 export function hashString(str: string): number {

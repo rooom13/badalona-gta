@@ -681,9 +681,13 @@ export class Vehicle {
       this.brakeRamp = 0;
     }
 
-    // True Earth gravity along ICGC 2m LiDAR hill slope: a_slope = -g * sin(theta)
-    const hAhead = elevation.getHeight(this.position.x + fx * 2.4, this.position.z + fz * 2.4);
-    const hBehind = elevation.getHeight(this.position.x - fx * 2.4, this.position.z - fz * 2.4);
+    // True Earth gravity along actual road/underpass surface slope: a_slope = -g * sin(theta)
+    const hAhead = surfaceSampler
+      ? surfaceSampler(this.position.x + fx * 2.4, this.position.z + fz * 2.4, this.position.y)
+      : elevation.getHeight(this.position.x + fx * 2.4, this.position.z + fz * 2.4);
+    const hBehind = surfaceSampler
+      ? surfaceSampler(this.position.x - fx * 2.4, this.position.z - fz * 2.4, this.position.y)
+      : elevation.getHeight(this.position.x - fx * 2.4, this.position.z - fz * 2.4);
     const dh = hAhead - hBehind;
     const slope = dh / 4.8;
     const sinSlope = dh / Math.hypot(4.8, dh);

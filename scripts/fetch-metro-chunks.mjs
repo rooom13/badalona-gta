@@ -63,7 +63,7 @@ async function fetchTileOverpass(s, w, n, e, label) {
   relation["building"](${bboxStr});
   way["building:part"](${bboxStr});
   relation["building:part"](${bboxStr});
-  way["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service|pedestrian|footway|cycleway|motorway_link|primary_link|secondary_link|steps)$"](${bboxStr});
+  way["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service|pedestrian|footway|cycleway|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link|steps)$"](${bboxStr});
   way["place"="square"](${bboxStr});
   way["railway"~"^(rail|tram|light_rail)$"](${bboxStr});
   way["waterway"~"^(river|stream|canal|riverbank)$"](${bboxStr});

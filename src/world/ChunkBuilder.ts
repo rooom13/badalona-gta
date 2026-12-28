@@ -15,6 +15,7 @@ import {
 } from './builders/ChunkMeshUtils';
 import { buildBuildings } from './builders/BuildingBuilder';
 import { buildChunkTerrain, buildRoads } from './builders/RoadBuilder';
+import { buildUnderpassIndex } from './builders/UnderpassHelper';
 import {
   buildParksAndPlazas,
   buildPiers,
@@ -52,14 +53,18 @@ export class ChunkBuilder {
     const group = new THREE.Group();
     const ownTextures: THREE.Texture[] = [];
 
-    // 1. Per-chunk 1km x 1km ICGC 2m LiDAR terrain patch + z=16 ICGC Orthophoto
-    // Carves real sunken trenches along underpasses (e.g. Martí Pujol / Rodalies R1) so cars & pedestrians pass UNDER the tracks!
+    // 0. Precompute generic underpass corridors (removes 2.5D LiDAR bridge contamination under ALL overpasses!)
+    const underpass = buildUnderpassIndex(data.roads, data.railways, elevation);
+
+    // 1. Per-chunk 1km x 1km ICGC 2m LiDAR terrain patch + z=18 ICGC Orthophoto
+    // Carves real open portals under highway/rail bridges AND sunken ramps for tunnels!
     const { terrainMesh, orthoTex } = buildChunkTerrain(
       data.cx,
       data.cz,
       chunkSize,
       elevation,
-      data.roads
+      data.roads,
+      underpass
     );
     ownTextures.push(orthoTex);
     group.add(terrainMesh);
@@ -80,7 +85,7 @@ export class ChunkBuilder {
       dynamicBenches,
       dynamicPoles: roadPoles,
       staticParkedCars,
-    } = buildRoads(data, key, elevation, collider, mats, group);
+    } = buildRoads(data, key, elevation, collider, mats, group, underpass);
 
     // 5. Rodalies R1 & Trambesòs Railways
     buildRailways(data, elevation, mats, group);
