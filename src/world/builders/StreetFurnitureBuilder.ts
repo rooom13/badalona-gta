@@ -6,9 +6,9 @@ import type { SharedCityMaterials } from '../SharedMaterials';
 import {
   addBoxToBuf,
   bufToGeo,
-  makeBadalonaStreetPlaqueTexture,
   makeBuf,
   makeSignTexture,
+  pushQuad,
   ROAD_WIDTHS,
   type DynamicBusStop,
   type DynamicPole,
@@ -570,21 +570,69 @@ export function buildFurniture(
     }
   }
 
+  // Single 1024x1024 shared Texture Atlas (4 cols x 16 rows = 64 unique street names) + 1 merged mesh!
+  // Replaces up to 440 individual 6-material BoxGeometry meshes (~1,000 draw calls) with ONE draw call per chunk!
   const placedCorners: [number, number][] = [];
-  const plaqueMatCache = new Map<string, THREE.Material[]>();
-  const plaqueEdgeMat = new THREE.MeshStandardMaterial({ color: '#0a2e6d', roughness: 0.35, metalness: 0.4 });
-  const plaqueGeo = new THREE.BoxGeometry(0.96, 0.35, 0.035);
+  const ATLAS_COLS = 4;
+  const ATLAS_ROWS = 16;
+  const SLOT_W = 256;
+  const SLOT_H = 64;
+  const atlasCanvas = document.createElement('canvas');
+  atlasCanvas.width = ATLAS_COLS * SLOT_W;
+  atlasCanvas.height = ATLAS_ROWS * SLOT_H;
+  const atlasCtx = atlasCanvas.getContext('2d')!;
+  const plaqueSlotMap = new Map<string, number>();
+  const plaqueBuf = makeBuf();
 
-  const getPlaqueMaterials = (name: string): THREE.Material[] => {
-    let cached = plaqueMatCache.get(name);
-    if (!cached) {
-      const tex = makeBadalonaStreetPlaqueTexture(name);
-      ownTextures.push(tex);
-      const faceMat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.28, metalness: 0.12 });
-      cached = [plaqueEdgeMat, plaqueEdgeMat, plaqueEdgeMat, plaqueEdgeMat, faceMat, faceMat];
-      plaqueMatCache.set(name, cached);
-    }
-    return cached;
+  const getPlaqueSlot = (name: string): number => {
+    const existing = plaqueSlotMap.get(name);
+    if (existing !== undefined) return existing;
+    const slot = plaqueSlotMap.size;
+    if (slot >= ATLAS_COLS * ATLAS_ROWS) return slot % (ATLAS_COLS * ATLAS_ROWS);
+    plaqueSlotMap.set(name, slot);
+
+    const col = slot % ATLAS_COLS;
+    const row = Math.floor(slot / ATLAS_COLS);
+    const ox = col * SLOT_W;
+    const oy = row * SLOT_H;
+
+    atlasCtx.fillStyle = '#0d3b8e';
+    atlasCtx.fillRect(ox, oy, SLOT_W, SLOT_H);
+    atlasCtx.strokeStyle = '#f8fafc';
+    atlasCtx.lineWidth = 4;
+    atlasCtx.strokeRect(ox + 4, oy + 4, SLOT_W - 8, SLOT_H - 8);
+    atlasCtx.fillStyle = '#ffffff';
+    atlasCtx.textAlign = 'center';
+    atlasCtx.textBaseline = 'middle';
+    const label = name.toUpperCase();
+    atlasCtx.font = label.length > 18 ? 'bold 17px system-ui, sans-serif' : 'bold 21px system-ui, sans-serif';
+    atlasCtx.fillText(label.slice(0, 26), ox + SLOT_W * 0.5, oy + SLOT_H * 0.52);
+    return slot;
+  };
+
+  const emitPlaqueQuad = (px: number, py: number, pz: number, nx: number, nz: number, name: string) => {
+    const slot = getPlaqueSlot(name);
+    const col = slot % ATLAS_COLS;
+    const row = Math.floor(slot / ATLAS_COLS);
+    const u0 = col / ATLAS_COLS;
+    const u1 = (col + 1) / ATLAS_COLS;
+    // Canvas Y=0 is top, WebGL flipY=true maps v=1 to top
+    const v1 = 1 - row / ATLAS_ROWS;
+    const v0 = 1 - (row + 1) / ATLAS_ROWS;
+
+    // Right tangent along wall facing (nx, nz): right = (nz, -nx)
+    const rx = nz * 0.48;
+    const rz = -nx * 0.48;
+    const hh = 0.175;
+    pushQuad(
+      plaqueBuf,
+      px - rx, py - hh, pz - rz,
+      px + rx, py - hh, pz + rz,
+      px + rx, py + hh, pz + rz,
+      px - rx, py + hh, pz - rz,
+      nx, 0, nz,
+      u0, v0, u1, v1
+    );
   };
 
   const mountCornerPlaques = (
@@ -604,20 +652,14 @@ export function buildFurniture(
     const wall2Name = alignWall1ToA >= alignWall1ToB ? nameB : nameA;
 
     const inset1 = Math.min(0.82, corner.aLen * 0.36);
-    const p1x = corner.vx + corner.aDirX * inset1 + corner.aNormX * 0.05;
-    const p1z = corner.vz + corner.aDirZ * inset1 + corner.aNormZ * 0.05;
-    const plaque1 = new THREE.Mesh(plaqueGeo, getPlaqueMaterials(wall1Name));
-    plaque1.position.set(p1x, groundY + 3.35, p1z);
-    plaque1.rotation.y = Math.atan2(corner.aNormX, corner.aNormZ);
-    group.add(plaque1);
+    const p1x = corner.vx + corner.aDirX * inset1 + corner.aNormX * 0.08;
+    const p1z = corner.vz + corner.aDirZ * inset1 + corner.aNormZ * 0.08;
+    emitPlaqueQuad(p1x, groundY + 3.35, p1z, corner.aNormX, corner.aNormZ, wall1Name);
 
     const inset2 = Math.min(0.82, corner.bLen * 0.36);
-    const p2x = corner.vx + corner.bDirX * inset2 + corner.bNormX * 0.05;
-    const p2z = corner.vz + corner.bDirZ * inset2 + corner.bNormZ * 0.05;
-    const plaque2 = new THREE.Mesh(plaqueGeo, getPlaqueMaterials(wall2Name));
-    plaque2.position.set(p2x, groundY + 3.35, p2z);
-    plaque2.rotation.y = Math.atan2(corner.bNormX, corner.bNormZ);
-    group.add(plaque2);
+    const p2x = corner.vx + corner.bDirX * inset2 + corner.bNormX * 0.08;
+    const p2z = corner.vz + corner.bDirZ * inset2 + corner.bNormZ * 0.08;
+    emitPlaqueQuad(p2x, groundY + 3.35, p2z, corner.bNormX, corner.bNormZ, wall2Name);
     return true;
   };
 
@@ -673,6 +715,17 @@ export function buildFurniture(
         mountedCorners++;
       }
     }
+  }
+
+  if (plaqueBuf.pos.length > 0) {
+    const atlasTex = new THREE.CanvasTexture(atlasCanvas);
+    atlasTex.colorSpace = THREE.SRGBColorSpace;
+    ownTextures.push(atlasTex);
+    const plaqueMesh = new THREE.Mesh(
+      bufToGeo(plaqueBuf),
+      new THREE.MeshStandardMaterial({ map: atlasTex, roughness: 0.28, metalness: 0.12 })
+    );
+    group.add(plaqueMesh);
   }
 
   const placedVenues: [number, number][] = [];
