@@ -83,6 +83,7 @@ export interface SharedCityMaterials {
   umbrellaCream: THREE.MeshStandardMaterial;
   umbrellaTerracotta: THREE.MeshStandardMaterial;
   parkedCarGlass: THREE.MeshStandardMaterial;
+  parkedCarTaillight: THREE.MeshStandardMaterial;
   parkedCarColors: THREE.MeshStandardMaterial[];
   retainingWall: THREE.MeshStandardMaterial;
   stairsConcrete: THREE.MeshStandardMaterial;
@@ -346,6 +347,7 @@ export function createSharedCityMaterials(): SharedCityMaterials {
     umbrellaCream: new THREE.MeshStandardMaterial({ color: '#f4ece0', roughness: 0.85, side: THREE.DoubleSide }),
     umbrellaTerracotta: new THREE.MeshStandardMaterial({ color: '#a84a38', roughness: 0.85, side: THREE.DoubleSide }),
     parkedCarGlass: new THREE.MeshStandardMaterial({ color: '#111b28', roughness: 0.12, metalness: 0.78 }),
+    parkedCarTaillight: new THREE.MeshStandardMaterial({ color: '#7f1d1d', roughness: 0.34, metalness: 0.15 }),
     parkedCarColors: [
       new THREE.MeshStandardMaterial({ color: '#e2e8f0', roughness: 0.3, metalness: 0.55 }),
       new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.28, metalness: 0.6 }),

@@ -609,11 +609,16 @@ class BadalonaGame {
   }
 
   private setNightLights(windowGlow: number, headlights: boolean) {
+    this.nightHeadlightsWanted = headlights;
     for (const mat of this.chunks.mats.allEmissiveBuildings) {
       mat.emissiveIntensity = windowGlow;
     }
     this.chunks.mats.lampBulb.emissiveIntensity = headlights ? 2.4 : 0.1;
     for (const v of this.vehicles) {
+      if (!v.occupied) {
+        if (v.headlightMode !== 0) v.setHeadlights(0);
+        continue;
+      }
       if (headlights) {
         if (v.headlightMode === 0) v.setHeadlights(1);
       } else {
@@ -621,6 +626,8 @@ class BadalonaGame {
       }
     }
   }
+
+  private nightHeadlightsWanted = false;
 
   private toggleDroneMode() {
     this.inDrone = !this.inDrone;
@@ -715,6 +722,7 @@ class BadalonaGame {
       const nearest = this.findNearbyVehicle();
       if (nearest) {
         for (const v of this.vehicles) v.setOccupied(v === nearest);
+        if (this.nightHeadlightsWanted) nearest.setHeadlights(1);
         this.activeVehicle = nearest;
         this.inVehicle = true;
         this.player.root.visible = false;
@@ -764,6 +772,7 @@ class BadalonaGame {
     }
 
     for (const v of this.vehicles) v.setOccupied(v === targetVehicle);
+    if (this.nightHeadlightsWanted) targetVehicle.setHeadlights(1);
 
     // Always place the target vehicle right where the drone / current vehicle / player is!
     const safeRide = this.chunks.collider.resolveCircle(
@@ -889,7 +898,7 @@ class BadalonaGame {
         if (code === 'KeyC') this.cycleCamera();
         if (code === 'KeyT') this.cycleTime();
         if (code === 'KeyK') this.sound.playHorn(Boolean(this.activeVehicle?.isMoto));
-        if (code === 'KeyL' && this.activeVehicle) {
+        if (code === 'KeyL' && this.inVehicle && !this.inDrone && this.activeVehicle) {
           const mode = this.activeVehicle.cycleHeadlights();
           this.hud.setLightsLabel(mode);
         }
@@ -1035,7 +1044,7 @@ class BadalonaGame {
       this.timeArc.toggle();
     });
     document.getElementById('btn-lights')!.addEventListener('click', () => {
-      if (this.activeVehicle) {
+      if (this.inVehicle && !this.inDrone && this.activeVehicle) {
         const mode = this.activeVehicle.cycleHeadlights();
         this.hud.setLightsLabel(mode);
       }

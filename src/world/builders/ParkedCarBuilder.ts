@@ -160,7 +160,7 @@ export function buildParkedCarsAndGantries(
     const cabInst = new THREE.InstancedMesh(cabGeo, mats.parkedCarGlass, parkedCars.length);
     const wheelsInst = new THREE.InstancedMesh(wheelsGeo, mats.bollard, parkedCars.length);
     const hlInst = new THREE.InstancedMesh(hlGeo, mats.rail, parkedCars.length);
-    const tlInst = new THREE.InstancedMesh(tlGeo, mats.trafficRed, parkedCars.length);
+    const tlInst = new THREE.InstancedMesh(tlGeo, mats.parkedCarTaillight, parkedCars.length);
     const dummy = new THREE.Object3D();
     const buckets: [number, number, number, number, number][][] = mats.parkedCarColors.map(() => []);
     const carColorIndices: number[] = [];

@@ -182,6 +182,12 @@ export class Vehicle {
     if (this.motoKickstand) {
       this.motoKickstand.visible = !occupied;
     }
+    if (!occupied) {
+      this.setHeadlights(0);
+      if (this.brakeLightMat) this.brakeLightMat.emissiveIntensity = 0.08;
+      if (this.reverseLightMat) this.reverseLightMat.emissiveIntensity = 0.05;
+      for (const tl of this.tailLights) tl.intensity = 0;
+    }
   }
 
   public setCockpitView(active: boolean) {
@@ -206,7 +212,8 @@ export class Vehicle {
   }
 
   public setHeadlights(mode: HeadlightMode | boolean) {
-    const m: HeadlightMode = typeof mode === 'boolean' ? (mode ? 1 : 0) : mode;
+    const raw: HeadlightMode = typeof mode === 'boolean' ? (mode ? 1 : 0) : mode;
+    const m: HeadlightMode = this.occupied ? raw : 0;
     this.headlightMode = m;
     this.headlightsOn = m > 0;
     this.headlightMat.emissiveIntensity = m === 0 ? 0.25 : m === 1 ? 2.4 : 4.2;
@@ -1163,11 +1170,11 @@ export class Vehicle {
       this.backfireLight.intensity = 0;
     }
 
-    const braking = input.brake > 0.1 || effHandbrake;
-    const reversing = this.gearNum === -1 || this.speed < -0.35;
-    this.brakeLightMat.emissiveIntensity = braking ? 4.2 : this.headlightsOn ? 1.5 : 0.25;
+    const braking = this.occupied && (input.brake > 0.1 || effHandbrake);
+    const reversing = this.occupied && (this.gearNum === -1 || this.speed < -0.35);
+    this.brakeLightMat.emissiveIntensity = braking ? 4.2 : this.headlightsOn ? 1.5 : 0.08;
     if (this.reverseLightMat) {
-      this.reverseLightMat.emissiveIntensity = reversing ? 3.8 : 0.08;
+      this.reverseLightMat.emissiveIntensity = reversing ? 3.8 : 0.05;
     }
     for (const tl of this.tailLights) {
       if (reversing) {
