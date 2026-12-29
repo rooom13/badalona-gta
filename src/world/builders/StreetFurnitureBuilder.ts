@@ -21,7 +21,8 @@ export function buildFurniture(
   collider: SpatialGrid,
   mats: SharedCityMaterials,
   group: THREE.Group,
-  ownTextures: THREE.Texture[]
+  ownTextures: THREE.Texture[],
+  ownMaterials: THREE.Material[]
 ): { dynamicBusStops: DynamicBusStop[]; dynamicPoles: DynamicPole[] } {
   const dummy = new THREE.Object3D();
   const dynamicBusStops: DynamicBusStop[] = [];
@@ -721,10 +722,13 @@ export function buildFurniture(
     const atlasTex = new THREE.CanvasTexture(atlasCanvas);
     atlasTex.colorSpace = THREE.SRGBColorSpace;
     ownTextures.push(atlasTex);
-    const plaqueMesh = new THREE.Mesh(
-      bufToGeo(plaqueBuf),
-      new THREE.MeshStandardMaterial({ map: atlasTex, roughness: 0.28, metalness: 0.12 })
-    );
+    const plaqueMat = new THREE.MeshStandardMaterial({
+      map: atlasTex,
+      roughness: 0.28,
+      metalness: 0.12,
+    });
+    ownMaterials.push(plaqueMat);
+    const plaqueMesh = new THREE.Mesh(bufToGeo(plaqueBuf), plaqueMat);
     group.add(plaqueMesh);
   }
 

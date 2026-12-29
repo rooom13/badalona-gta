@@ -10,7 +10,6 @@
     "fetch-data": "node scripts/fetch-badalona-data.mjs"
   },
   "dependencies": {
-    "3d-tiles-renderer": "^0.5.5",
     "earcut": "^3.0.1",
     "three": "^0.174.0"
   },

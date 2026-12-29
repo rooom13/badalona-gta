@@ -128,6 +128,7 @@ export interface BuiltChunk {
   cz: number;
   group: THREE.Group;
   ownTextures: THREE.Texture[];
+  ownMaterials: THREE.Material[];
   drivableRoads: OSMRoad[];
   namedSegments: RoadSegment[];
   drivableSurfaces: THREE.Mesh[]; // 3D bridge decks & underground tunnel floors for multi-layer wheel raycast!

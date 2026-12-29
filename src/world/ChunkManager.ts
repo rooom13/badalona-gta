@@ -523,13 +523,17 @@ export class ChunkManager {
     this.proceduralRoot.remove(ch.group);
     this.collider.removeChunk(ch.key);
     ch.group.traverse((obj) => {
-      if ((obj as THREE.Mesh).geometry) {
-        (obj as THREE.Mesh).geometry.dispose();
+      const geo = (obj as THREE.Mesh).geometry;
+      if (geo && !geo.userData?.shared) {
+        geo.dispose();
       }
       if (obj instanceof THREE.Sprite && obj.material) {
         obj.material.dispose();
       }
     });
+    for (const mat of ch.ownMaterials) {
+      mat.dispose();
+    }
     for (const tex of ch.ownTextures) {
       tex.dispose();
     }

@@ -14,7 +14,8 @@ import {
   type StaticParkedCar,
 } from './builders/ChunkMeshUtils';
 import { buildBuildings } from './builders/BuildingBuilder';
-import { buildChunkTerrain, buildRoads } from './builders/RoadBuilder';
+import { buildRoads } from './builders/RoadBuilder';
+import { buildChunkTerrain } from './builders/TerrainBuilder';
 import { buildUnderpassIndex } from './builders/UnderpassHelper';
 import {
   buildParksAndPlazas,
@@ -55,13 +56,14 @@ export class ChunkBuilder {
     const key = `${data.cx}_${data.cz}`;
     const group = new THREE.Group();
     const ownTextures: THREE.Texture[] = [];
+    const ownMaterials: THREE.Material[] = [];
 
     // 0. Precompute generic underpass corridors (removes 2.5D LiDAR bridge contamination under ALL overpasses!)
     const underpass = buildUnderpassIndex(data.roads, data.railways, elevation);
 
     // 1. Per-chunk 1km x 1km ICGC 2m LiDAR terrain patch + z=18 ICGC Orthophoto
     // Carves real open portals under highway/rail bridges AND sunken ramps for tunnels!
-    const { terrainMesh, orthoTex } = buildChunkTerrain(
+    const { terrainMesh, orthoTex, terrainMat } = buildChunkTerrain(
       data.cx,
       data.cz,
       chunkSize,
@@ -71,6 +73,7 @@ export class ChunkBuilder {
       terrainSegs
     );
     ownTextures.push(orthoTex);
+    ownMaterials.push(terrainMat);
     group.add(terrainMesh);
 
     // 2. Parks, Plazas & Waterways (Riu Besòs / Port de Badalona)
@@ -108,7 +111,8 @@ export class ChunkBuilder {
       collider,
       mats,
       group,
-      ownTextures
+      ownTextures,
+      ownMaterials
     );
 
     // 9. Badalona 3D Landmarks are temporarily disabled on the map while being refined at /models
@@ -119,6 +123,7 @@ export class ChunkBuilder {
       cz: data.cz,
       group,
       ownTextures,
+      ownMaterials,
       drivableRoads,
       namedSegments,
       drivableSurfaces,
