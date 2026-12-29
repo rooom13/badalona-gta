@@ -57,7 +57,9 @@ export class MobileControls {
   private btnDrift = document.getElementById('touch-drift')!;
   private btnGearDown = document.getElementById('touch-gear-down')!;
   private btnGearUp = document.getElementById('touch-gear-up')!;
+  private gearsColEl = document.getElementById('touch-gears-col')!;
   private btnAuto = document.getElementById('touch-auto')!;
+  private btnAutoLabel = document.getElementById('touch-auto-label')!;
   private btnTilt = document.getElementById('touch-tilt')!;
   private btnSport = document.getElementById('touch-sport')!;
   private btnEnter = document.getElementById('touch-enter')!;
@@ -505,15 +507,14 @@ export class MobileControls {
       this.gasPctEl.textContent = `${Math.round(this.state.throttle * 100)}%`;
     }
 
-    this.btnGearDown.classList.toggle('hidden', !inVehicle || inDrone);
-    this.btnGearUp.classList.toggle('hidden', !inVehicle || inDrone);
+    this.gearsColEl.classList.toggle('hidden', !inVehicle || inDrone || autoTransmission);
     this.btnAuto.classList.toggle('hidden', !inVehicle || inDrone);
     this.btnSport.classList.toggle('hidden', !inVehicle || inDrone);
     this.btnFlip.classList.toggle('hidden', !inVehicle || inDrone || !flipped);
     this.btnEnter.classList.toggle('hidden', inDrone);
 
     this.btnAuto.classList.toggle('auto-on', autoTransmission);
-    this.btnAuto.textContent = autoTransmission ? 'AUTO' : 'MANUAL';
+    this.btnAutoLabel.textContent = autoTransmission ? 'AUTO' : 'MAN';
     this.btnAuto.setAttribute('aria-pressed', String(autoTransmission));
 
     this.btnSport.classList.toggle('sport-on', sportMode);

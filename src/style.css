@@ -1066,6 +1066,16 @@ kbd {
   background: rgba(56, 189, 248, 0.35);
 }
 
+.touch-chip.chip-auto {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.trans-icon {
+  flex-shrink: 0;
+}
+
 .touch-chip.chip-sport.sport-on,
 .touch-chip.sport-on,
 .touch-chip.chip-auto.auto-on {
@@ -1208,15 +1218,21 @@ kbd {
 
 .touch-pedals-row {
   display: flex;
-  align-items: flex-end;
-  gap: 8px;
+  align-items: stretch;
+  gap: 7px;
   pointer-events: auto;
 }
 
+.touch-pedals-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
 .touch-pedal {
-  width: 64px;
-  height: 82px;
-  border-radius: 14px;
+  width: 58px;
+  height: 60px;
+  border-radius: 13px;
   border: 1.5px solid rgba(255, 255, 255, 0.24);
   background: rgba(10, 16, 28, 0.76);
   color: #f8fafc;
@@ -1224,12 +1240,19 @@ kbd {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: 3px;
   font-weight: 900;
   backdrop-filter: blur(8px);
   box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
   touch-action: none;
   transition: transform 0.06s ease, background 0.06s ease;
+}
+
+.pedal-gear {
+  width: 52px;
+  height: 60px;
+  border-color: rgba(245, 158, 11, 0.52);
+  color: #fbbf24;
 }
 
 .touch-pedal .pedal-icon {
@@ -1245,8 +1268,8 @@ kbd {
 .pedal-gas {
   position: relative;
   overflow: hidden;
-  width: 68px;
-  height: 124px;
+  width: 74px;
+  height: 126px;
   border-color: rgba(34, 197, 94, 0.7);
   background: linear-gradient(180deg, rgba(22, 163, 74, 0.22), rgba(10, 16, 28, 0.88));
   color: #86efac;
@@ -1576,18 +1599,18 @@ body.is-mobile .touch-chip {
 
 body.is-mobile .touch-pedal {
   width: 56px;
-  height: 66px;
+  height: 58px;
   border-radius: 12px;
 }
 
-body.is-mobile .pedal-gas {
-  width: 60px;
-  height: 92px;
+body.is-mobile .pedal-gear {
+  width: 50px;
+  height: 58px;
 }
 
-body.is-mobile .pedal-drift {
-  width: 50px;
-  height: 56px;
+body.is-mobile .pedal-gas {
+  width: 74px;
+  height: 122px;
 }
 
 body.is-mobile #interact-prompt {

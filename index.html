@@ -356,13 +356,14 @@
               <button id="touch-flip" class="touch-chip chip-warn hidden">VOLCAR</button>
               <button id="touch-tilt" class="touch-chip" title="Girar inclinando el móvil (Giroscopio)">📱 GIRO</button>
               <button id="touch-sport" class="touch-chip chip-sport" aria-pressed="false">SPORT</button>
+              <button id="touch-auto" class="touch-chip chip-auto" aria-pressed="true" title="Alternar transmisión Automática / Manual">
+                <svg class="trans-icon" viewBox="0 0 20 20" width="13" height="13" aria-hidden="true">
+                  <path d="M4 4v12M10 4v12M16 4v6M4 10h12" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" />
+                </svg>
+                <span id="touch-auto-label">AUTO</span>
+              </button>
               <button id="touch-cam" class="touch-chip">CÁM</button>
               <button id="touch-enter" class="touch-chip">BAJAR</button>
-            </div>
-            <div class="touch-action-row">
-              <button id="touch-auto" class="touch-chip chip-auto" aria-pressed="true" title="Alternar transmisión Automática / Manual">AUTO</button>
-              <button id="touch-gear-down" class="touch-chip chip-gear" title="Bajar marcha">▼ -</button>
-              <button id="touch-gear-up" class="touch-chip chip-gear" title="Subir marcha">▲ +</button>
             </div>
             <div id="touch-drone-alt" class="touch-drone-alt hidden" aria-label="Joystick de altura del dron">
               <div class="gamepad-stick-base stick-alt">
@@ -373,20 +374,32 @@
               <div class="drone-alt-hint">ALTURA</div>
             </div>
             <div class="touch-pedals-row" id="touch-pedals-row">
-              <button id="touch-drift" class="touch-pedal pedal-drift">
-                <span class="pedal-icon">⚡</span>
-                <span class="pedal-label">DRIFT</span>
-              </button>
+              <div class="touch-pedals-stack" id="touch-brake-drift-col">
+                <button id="touch-brake" class="touch-pedal pedal-brake">
+                  <span class="pedal-icon">■</span>
+                  <span class="pedal-label">FRENO</span>
+                </button>
+                <button id="touch-drift" class="touch-pedal pedal-drift">
+                  <span class="pedal-icon">⚡</span>
+                  <span class="pedal-label">DRIFT</span>
+                </button>
+              </div>
               <button id="touch-gas" class="touch-pedal pedal-gas" aria-label="Acelerador gradual deslizante">
                 <span id="touch-gas-fill" class="pedal-gas-fill"></span>
                 <span class="pedal-icon">▲</span>
                 <span class="pedal-label">ACEL</span>
                 <span id="touch-gas-pct" class="pedal-pct">0%</span>
               </button>
-              <button id="touch-brake" class="touch-pedal pedal-brake">
-                <span class="pedal-icon">■</span>
-                <span class="pedal-label">FRENO</span>
-              </button>
+              <div class="touch-pedals-stack hidden" id="touch-gears-col">
+                <button id="touch-gear-up" class="touch-pedal pedal-gear" title="Subir marcha">
+                  <span class="pedal-icon">▲</span>
+                  <span class="pedal-label">+</span>
+                </button>
+                <button id="touch-gear-down" class="touch-pedal pedal-gear" title="Bajar marcha">
+                  <span class="pedal-icon">▼</span>
+                  <span class="pedal-label">-</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>
