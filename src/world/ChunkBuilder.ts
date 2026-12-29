@@ -25,8 +25,7 @@ import {
   buildWaterways,
 } from './builders/NatureAndRailBuilder';
 import { buildFurniture } from './builders/StreetFurnitureBuilder';
-// Landmarks are currently previewed & iterated at /models before enabling on the map.
-// import { buildBadalonaLandmarks } from './builders/BadalonaLandmarksBuilder';
+import { buildBadalonaLandmarks } from './builders/BadalonaLandmarksBuilder';
 
 export type {
   RoadSegment,
@@ -115,7 +114,17 @@ export class ChunkBuilder {
       ownMaterials
     );
 
-    // 9. Badalona 3D Landmarks are temporarily disabled on the map while being refined at /models
+    // 9. 1:1 Badalona Architectural Landmarks
+    buildBadalonaLandmarks(
+      data.cx,
+      data.cz,
+      key,
+      elevation,
+      collider,
+      group,
+      ownTextures,
+      ownMaterials
+    );
 
     return {
       key,

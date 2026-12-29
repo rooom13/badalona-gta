@@ -5,8 +5,7 @@ import { ElevationService } from '../ElevationService';
 import { SpatialGrid } from '../SpatialGrid';
 import type { SharedCityMaterials } from '../SharedMaterials';
 import { BADALONA_PALETTES } from '../Textures';
-// Landmark suppression disabled while models are iterated at /models
-// import { shouldSuppressBuildingForLandmark } from './BadalonaLandmarksBuilder';
+import { shouldSuppressBuildingForLandmark } from './BadalonaLandmarksBuilder';
 import {
   bufToGeo,
   hashString,
@@ -179,6 +178,8 @@ export function buildBuildings(
     }
     const cx = sumX / pts.length;
     const cz = sumZ / pts.length;
+
+    if (shouldSuppressBuildingForLandmark(cx, cz)) continue;
 
     if (!b.mh) {
       collider.addBuilding(pts, chunkKey);

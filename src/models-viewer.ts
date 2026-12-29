@@ -57,6 +57,7 @@ let currentRoot: THREE.Group | null = null;
 let currentSpec: LandmarkModelSpec = BADALONA_MODEL_SPECS[0];
 let wireframeOn = false;
 let autoSpin = true;
+let refIndex = 0;
 
 const listEl = document.getElementById('model-list')!;
 const infoName = document.getElementById('info-name')!;
@@ -65,6 +66,57 @@ const infoDesc = document.getElementById('info-desc')!;
 const statSize = document.getElementById('stat-size')!;
 const statTris = document.getElementById('stat-tris')!;
 const statMeshes = document.getElementById('stat-meshes')!;
+
+const refPanel = document.getElementById('ref-panel')!;
+const refCounter = document.getElementById('ref-counter')!;
+const refImg = document.getElementById('ref-img') as HTMLImageElement;
+const refFallback = document.getElementById('ref-fallback')!;
+const refCaption = document.getElementById('ref-caption')!;
+const refSrc = document.getElementById('ref-src') as HTMLAnchorElement;
+const refPrev = document.getElementById('ref-prev') as HTMLButtonElement;
+const refNext = document.getElementById('ref-next') as HTMLButtonElement;
+const refZoom = document.getElementById('ref-zoom')!;
+const refToggle = document.getElementById('ref-toggle')!;
+const refImgWrap = document.getElementById('ref-img-wrap')!;
+
+function renderReferencePhoto() {
+  const refs = currentSpec.referenceImages;
+  if (!refs || refs.length === 0) {
+    refPanel.style.display = 'none';
+    return;
+  }
+  refPanel.style.display = '';
+  refIndex = ((refIndex % refs.length) + refs.length) % refs.length;
+  const item = refs[refIndex];
+  refCounter.textContent = refs.length > 1 ? `(${refIndex + 1}/${refs.length})` : '';
+  refPrev.disabled = refs.length <= 1;
+  refNext.disabled = refs.length <= 1;
+  refCaption.textContent = item.label;
+  refSrc.href = item.sourceUrl || item.url;
+  refFallback.style.display = 'none';
+  refImg.style.display = 'block';
+  refImg.src = item.url;
+}
+
+refImg.addEventListener('error', () => {
+  refImg.style.display = 'none';
+  refFallback.style.display = 'block';
+});
+refPrev.addEventListener('click', () => {
+  refIndex--;
+  renderReferencePhoto();
+});
+refNext.addEventListener('click', () => {
+  refIndex++;
+  renderReferencePhoto();
+});
+const toggleExpandRef = () => refPanel.classList.toggle('expanded');
+refZoom.addEventListener('click', toggleExpandRef);
+refImgWrap.addEventListener('click', toggleExpandRef);
+refToggle.addEventListener('click', () => {
+  const collapsed = refPanel.classList.toggle('collapsed');
+  refToggle.textContent = collapsed ? '+' : '−';
+});
 
 function applyWireframe(obj: THREE.Object3D, enabled: boolean) {
   obj.traverse((child) => {
@@ -116,6 +168,9 @@ function loadModel(spec: LandmarkModelSpec) {
   statSize.textContent = `📐 ${size.x.toFixed(1)} × ${size.z.toFixed(1)} × ${size.y.toFixed(1)} m`;
   statTris.textContent = `🔺 ${Math.round(tris).toLocaleString()} tris`;
   statMeshes.textContent = `🧱 ${meshes} piezas`;
+
+  refIndex = 0;
+  renderReferencePhoto();
 
   focusCamera(spec, Math.max(1.5, size.y * 0.42));
 

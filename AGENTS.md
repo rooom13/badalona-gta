@@ -12,7 +12,7 @@
 - `index.html`, `src/style.css`, `src/main.ts` — App shell, loading screen, bootstrap, main loop, fullscreen, settings modal.
 - `models.html`, `src/models-viewer.ts` — Standalone `/models` 3D landmark inspector.
 - `src/world/` — `ChunkManager.ts`, `ChunkBuilder.ts`, `SkyDome.ts`, `TrafficSignLoader.ts`; `builders/`: `TerrainBuilder.ts`, `RoadBuilder.ts`, `RoadElevationSolver.ts`, `ParkedCarBuilder.ts`, `UnderpassHelper.ts`, `BuildingBuilder.ts`, `StreetFurnitureBuilder.ts`, `ChunkMeshUtils.ts`.
-- `src/world/builders/BadalonaLandmarksBuilder.ts` — 8 procedural Badalona landmarks (kept disabled on the main map, only shown in `/models` until approved).
+- `src/world/builders/BadalonaLandmarksBuilder.ts`, `src/world/builders/landmarks/` — 8 batched 1:1 Badalona landmarks (previewed in `/models` and placed on the main map with building suppression & colliders).
 - `src/entities/` — `Vehicle.ts`, `Drone.ts`, `TrafficSystem.ts`, pedestrian/character logic.
 - `src/ui/` — `HUD.ts`, `MobileControls.ts`.
 - `src/settings/GraphicsSettings.ts` — Presets (`chusta`, `mobile`, `balanced`, `ultra`) & `localStorage` persistence.
@@ -25,3 +25,4 @@
 - **SkyDome scaling:** `SkyDome` radius scales with `drawDistance * 0.85` so low-visibility presets don't clip the sky.
 - **Draw-call & GPU disposal:** Keep AI traffic (`TrafficSystem`), direction signs (`TrafficSignLoader`), street plaques (`StreetFurnitureBuilder`), and parked cars (`ParkedCarBuilder`) instanced/atlas-batched and low-poly. Track per-chunk textures/materials in `ownTextures`/`ownMaterials` and mark cached cross-chunk geometries `geo.userData.shared = true` so `ChunkManager.disposeChunk` skips them.
 - **Mobile & Loading UI:** Avoid white FOUC (`index.html` has critical inline `<style>`); keep mobile toolbar single-line and PC key hints hidden on mobile.
+- **Landmark placement:** Derive `(x, z)` from OSM street segments or `ElevationService.latLonToXZ` (chunk `cx/cz` is computed from `Math.floor(x / 1000)` automatically); `rotY = -Math.atan2(dz, dx)` aligns local `+X` along street vector `(dx, dz)` (`+Math.PI` flips 180°). Check `SkylineLandmarks.ts` for old placeholders and verify with `?s={...,"m":"drone"}`. For full modeling/optimization workflow, read `.agents/skills/landmark-modeling/SKILL.md`.
