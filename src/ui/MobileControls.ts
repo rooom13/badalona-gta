@@ -3,6 +3,7 @@ import * as THREE from 'three';
 export interface MobileControlCallbacks {
   onShiftDown: () => void;
   onShiftUp: () => void;
+  onToggleAutoGear: () => void;
   onToggleSport: () => void;
   onToggleEnterExit: () => void;
   onResetUpright: () => void;
@@ -56,6 +57,7 @@ export class MobileControls {
   private btnDrift = document.getElementById('touch-drift')!;
   private btnGearDown = document.getElementById('touch-gear-down')!;
   private btnGearUp = document.getElementById('touch-gear-up')!;
+  private btnAuto = document.getElementById('touch-auto')!;
   private btnTilt = document.getElementById('touch-tilt')!;
   private btnSport = document.getElementById('touch-sport')!;
   private btnEnter = document.getElementById('touch-enter')!;
@@ -338,6 +340,7 @@ export class MobileControls {
 
     bindTap(this.btnGearDown, () => this.callbacks.onShiftDown());
     bindTap(this.btnGearUp, () => this.callbacks.onShiftUp());
+    bindTap(this.btnAuto, () => this.callbacks.onToggleAutoGear());
     bindTap(this.btnSport, () => this.callbacks.onToggleSport());
     bindTap(this.btnEnter, () => this.callbacks.onToggleEnterExit());
     bindTap(this.btnFlip, () => this.callbacks.onResetUpright());
@@ -486,7 +489,13 @@ export class MobileControls {
     }
   }
 
-  public syncMode(inVehicle: boolean, inDrone: boolean, sportMode: boolean, flipped: boolean) {
+  public syncMode(
+    inVehicle: boolean,
+    inDrone: boolean,
+    sportMode: boolean,
+    flipped: boolean,
+    autoTransmission = true
+  ) {
     if (!this.state.active) return;
     this.sportMode = sportMode;
     this.inDrone = inDrone;
@@ -498,12 +507,18 @@ export class MobileControls {
 
     this.btnGearDown.classList.toggle('hidden', !inVehicle || inDrone);
     this.btnGearUp.classList.toggle('hidden', !inVehicle || inDrone);
+    this.btnAuto.classList.toggle('hidden', !inVehicle || inDrone);
     this.btnSport.classList.toggle('hidden', !inVehicle || inDrone);
     this.btnFlip.classList.toggle('hidden', !inVehicle || inDrone || !flipped);
     this.btnEnter.classList.toggle('hidden', inDrone);
 
+    this.btnAuto.classList.toggle('auto-on', autoTransmission);
+    this.btnAuto.textContent = autoTransmission ? 'AUTO' : 'MANUAL';
+    this.btnAuto.setAttribute('aria-pressed', String(autoTransmission));
+
     this.btnSport.classList.toggle('sport-on', sportMode);
-    this.btnSport.textContent = sportMode ? 'SPORT' : 'NORMAL';
+    this.btnSport.textContent = 'SPORT';
+    this.btnSport.setAttribute('aria-pressed', String(sportMode));
 
     this.pedalsRowEl.classList.toggle('hidden', inDrone);
     this.droneAltZone.classList.toggle('hidden', !inDrone);

@@ -4,6 +4,46 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <title>Badalona 3D — Simulador Urbano & Conducción (OSM + NASA SRTM + ICGC)</title>
+    <style>
+      html, body, #app {
+        width: 100%; height: 100dvh; margin: 0; padding: 0; overflow: hidden;
+        background: #09101d; color: #f8fafc;
+        font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      }
+      .hidden { display: none !important; }
+      #loading-screen {
+        position: fixed; inset: 0; z-index: 100; display: flex;
+        align-items: center; justify-content: center; padding: 12px;
+        background: radial-gradient(circle at 50% 35%, #162844 0%, #09101d 100%);
+      }
+      .loading-card {
+        width: min(480px, 92vw); max-height: 92dvh; overflow-y: auto;
+        padding: 22px 22px; border-radius: 18px; text-align: center;
+        background: rgba(15, 23, 42, 0.92); border: 1px solid rgba(56, 189, 248, 0.25);
+        box-shadow: 0 24px 72px rgba(0, 0, 0, 0.65);
+      }
+      .loading-badge {
+        display: inline-block; padding: 4px 10px; border-radius: 999px;
+        background: rgba(56, 189, 248, 0.14); border: 1px solid rgba(56, 189, 248, 0.35);
+        color: #38bdf8; font-size: 10px; font-weight: 700; letter-spacing: 0.08em; margin-bottom: 8px;
+      }
+      .loading-card h1 { font-size: 36px; font-weight: 900; margin: 0 0 8px; }
+      .loading-card h1 span { color: #f59e0b; }
+      .loading-status-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 13px; color: #e2e8f0; margin-bottom: 6px; text-align: left; }
+      .loading-status-row p { margin: 0; }
+      .progress-track { width: 100%; height: 9px; border-radius: 999px; background: rgba(148,163,184,0.18); overflow: hidden; margin-bottom: 12px; }
+      .progress-fill { width: 8%; height: 100%; background: linear-gradient(90deg, #38bdf8, #f59e0b); border-radius: 999px; transition: width 0.35s ease; }
+      .loading-steps { list-style: none; padding: 0; margin: 0 0 10px; text-align: left; font-size: 12px; color: #94a3b8; display: flex; flex-direction: column; gap: 5px; }
+      .loading-tip { font-size: 11.5px; color: #e2e8f0; background: rgba(30,41,59,0.7); padding: 8px 10px; border-radius: 10px; }
+      @media (max-height: 500px) {
+        .loading-card { padding: 12px 16px; border-radius: 14px; }
+        .loading-badge { display: none; }
+        .loading-card h1 { font-size: 24px; margin-bottom: 6px; }
+        .progress-track { margin-bottom: 8px; height: 7px; }
+        .loading-steps { font-size: 11px; gap: 3px; margin-bottom: 7px; }
+        .loading-tip { font-size: 10.5px; padding: 6px 8px; }
+      }
+    </style>
   </head>
   <body>
     <div id="app">
@@ -12,32 +52,23 @@
       <!-- Loading overlay -->
       <div id="loading-screen">
         <div class="loading-card">
-          <div class="loading-badge">BARCELONA · BADALONA · MONTGAT · ESCALA 1:1 · ICGC LIDAR 2M</div>
+          <div class="loading-badge">BARCELONA · BADALONA · MONTGAT</div>
           <h1>BADALONA <span>3D</span></h1>
           <div class="loading-status-row">
-            <p id="loading-status">Conectando con la costa mediterránea...</p>
-            <span id="loading-pct">12%</span>
+            <p id="loading-status">Abriendo las calles de la ciudad...</p>
+            <span id="loading-pct">8%</span>
           </div>
           <div class="progress-track">
             <div id="loading-bar" class="progress-fill"></div>
           </div>
           <ul id="loading-steps" class="loading-steps">
-            <li data-step="0" class="active"><span class="step-icon">⚡</span> Descargando relieve LiDAR 2m ICGC y manifiesto (333 chunks)</li>
-            <li data-step="1"><span class="step-icon">⏳</span> Construyendo terreno, vías y fachadas 3D alrededor del jugador</li>
-            <li data-step="2"><span class="step-icon">⏳</span> Desplegando superdeportivo, moto 400 km/h, tráfico y audio</li>
-            <li data-step="3"><span class="step-icon">⏳</span> Horneando minimapa completo y cielo mediterráneo</li>
+            <li data-step="0" class="active"><span class="step-icon">⚡</span> Preparando la costa, calles y barrios</li>
+            <li data-step="1"><span class="step-icon">⏳</span> Limpiando las calles y pintando pasos de cebra</li>
+            <li data-step="2"><span class="step-icon">⏳</span> Sacando el coche y la moto del garaje</li>
+            <li data-step="3"><span class="step-icon">⏳</span> Llenando el mar y encendiendo el sol</li>
           </ul>
           <div id="loading-tip" class="loading-tip">
-            💡 Pulsa <b>Tab</b> o <b>⤢</b> en el minimapa para explorar de Sagrada Família a Montgat.
-          </div>
-          <div class="loading-meta">
-            <span>278.461 edificios reales</span>
-            <span>·</span>
-            <span>125.785 calles</span>
-            <span>·</span>
-            <span>333 chunks</span>
-            <span>·</span>
-            <span>LiDAR 2m + Ortofoto ICGC</span>
+            🏖️ El Pont del Petroli se adentra 250 m en el mar frente a la playa de Badalona.
           </div>
         </div>
       </div>
@@ -60,29 +91,44 @@
 
         <!-- Top-Right: Controls & Environment Switcher -->
         <div class="hud-top-right" id="hud-top-right">
-          <button id="btn-mobile-menu" class="mobile-menu-toggle" title="Mostrar/ocultar opciones">☰ Opciones</button>
+          <div class="mobile-top-btns">
+            <button id="btn-mobile-fs" class="mobile-menu-toggle" title="Pantalla completa">⛶</button>
+            <button id="btn-mobile-menu" class="mobile-menu-toggle" title="Mostrar/ocultar opciones">☰ Opciones</button>
+          </div>
           <div class="toolbar">
-            <select id="teleport-select" title="Teletransportar a lugar icónico del Barcelonès Nord">
-              <option value="marti_pujol_dalt">📍 Pompeu Fabra · Martí Pujol (al mar)</option>
-              <option value="badalona_centre">📍 Badalona Centre · Plaça de la Vila</option>
-              <option value="pont_petroli">🌊 Pont del Petroli & Platja</option>
-              <option value="port_badalona">⚓ Port de Badalona (Marina)</option>
-              <option value="olimpic_c31">🏀 Palau Olímpic / C-31 Gorg</option>
-              <option value="ca_larnus_b20">⛰️ Ca l'Arnús / Dalt la Vila</option>
-              <option value="tres_xemeneies">🏭 Les Tres Xemeneies (Sant Adrià)</option>
-              <option value="sant_adria_besos">🌉 Sant Adrià · Pont del Besòs</option>
-              <option value="santa_coloma_centre">🏙️ Santa Coloma de Gramenet</option>
-              <option value="can_zam_b20">🛣️ Can Zam / B-20 Ronda de Dalt</option>
-              <option value="montgat_tunel">🚆 Estació & Túnel de Montgat</option>
-            </select>
-            <button id="btn-google3d" title="Activar Google Photorealistic 3D Tiles (requiere API key)">🌍 3D Real</button>
-            <button id="btn-moto" title="Montar en Moto Sport 1000RR / Cambiar a Coche (B)">🏍️ Moto</button>
-            <button id="btn-drone" title="Activar / salir modo Dron libre (V)">🚁 Dron</button>
+            <div class="icon-select-wrap" title="Teletransportar a lugar icónico del Barcelonès Nord">
+              <span class="icon-select-glyph">📍</span>
+              <select id="teleport-select" aria-label="Teletransportar a lugar icónico">
+                <option value="marti_pujol_dalt">📍 Pompeu Fabra · Martí Pujol (al mar)</option>
+                <option value="badalona_centre">📍 Badalona Centre · Plaça de la Vila</option>
+                <option value="pont_petroli">🌊 Pont del Petroli & Platja</option>
+                <option value="port_badalona">⚓ Port de Badalona (Marina)</option>
+                <option value="olimpic_c31">🏀 Palau Olímpic / C-31 Gorg</option>
+                <option value="ca_larnus_b20">⛰️ Ca l'Arnús / Dalt la Vila</option>
+                <option value="tres_xemeneies">🏭 Les Tres Xemeneies (Sant Adrià)</option>
+                <option value="sant_adria_besos">🌉 Sant Adrià · Pont del Besòs</option>
+                <option value="santa_coloma_centre">🏙️ Santa Coloma de Gramenet</option>
+                <option value="can_zam_b20">🛣️ Can Zam / B-20 Ronda de Dalt</option>
+                <option value="montgat_tunel">🚆 Estació & Túnel de Montgat</option>
+              </select>
+            </div>
+            <div class="icon-select-wrap" title="Cambiar vehículo (B / V)">
+              <span class="icon-select-glyph">🚗</span>
+              <select id="vehicle-select" aria-label="Cambiar vehículo">
+                <option value="car">🚗 Coche GT</option>
+                <option value="moto">🏍️ Moto 1000RR</option>
+                <option value="drone">🚁 Dron libre</option>
+              </select>
+            </div>
             <button id="btn-time" title="Cambiar hora del día (T)">☀️ Día</button>
             <button id="btn-lights" title="Luces: Apagadas / Normales / Largas (L)">💡 Off</button>
             <button id="btn-cam" title="Cambiar cámara (C)">🎥 3ª Pers.</button>
-            <button id="btn-audio" title="Activar/silenciar sonido (M)">🔊</button>
+            <div class="audio-ctrl">
+              <button id="btn-audio" title="Activar/silenciar sonido (M)">🔊</button>
+              <input id="audio-volume" type="range" min="0" max="100" value="70" aria-label="Volumen del audio" title="Volumen del audio" />
+            </div>
             <button id="btn-settings" title="Ajustes gráficos y rendimiento">⚙️</button>
+            <button id="btn-fullscreen" title="Pantalla completa">⛶</button>
             <button id="btn-help" title="Mostrar controles (H / ?)">?</button>
           </div>
           <div class="fps-badge" id="hud-fps">60 FPS</div>
@@ -242,7 +288,7 @@
             <div class="vehicle-meta">
               <div class="vehicle-meta-row">
                 <span id="hud-vehicle-name">Badalona GT Coupe</span>
-                <button id="btn-drive-mode" class="drive-mode-badge" title="Cambiar modo Normal / Sport (X)">NORMAL</button>
+                <button id="btn-drive-mode" class="drive-mode-badge" aria-pressed="false" title="Activar / desactivar modo Sport (X)">SPORT</button>
               </div>
               <span class="hint-key" id="hud-vehicle-hint">[X] Normal/Sport · [Q/E] Marchas · [B] Moto · [F] Bajar · [Espacio] Derrape</span>
             </div>
@@ -307,15 +353,16 @@
           <!-- Right: Quick Action Chips + Pedals -->
           <div class="touch-right-cluster">
             <div class="touch-action-row">
-              <button id="touch-flip" class="touch-chip chip-warn hidden">R VOLCAR</button>
+              <button id="touch-flip" class="touch-chip chip-warn hidden">VOLCAR</button>
               <button id="touch-tilt" class="touch-chip" title="Girar inclinando el móvil (Giroscopio)">📱 GIRO</button>
-              <button id="touch-sport" class="touch-chip">NORMAL</button>
+              <button id="touch-sport" class="touch-chip chip-sport" aria-pressed="false">SPORT</button>
               <button id="touch-cam" class="touch-chip">CÁM</button>
               <button id="touch-enter" class="touch-chip">BAJAR</button>
             </div>
             <div class="touch-action-row">
-              <button id="touch-gear-down" class="touch-chip chip-gear">Q -</button>
-              <button id="touch-gear-up" class="touch-chip chip-gear">E +</button>
+              <button id="touch-auto" class="touch-chip chip-auto" aria-pressed="true" title="Alternar transmisión Automática / Manual">AUTO</button>
+              <button id="touch-gear-down" class="touch-chip chip-gear" title="Bajar marcha">▼ -</button>
+              <button id="touch-gear-up" class="touch-chip chip-gear" title="Subir marcha">▲ +</button>
             </div>
             <div id="touch-drone-alt" class="touch-drone-alt hidden" aria-label="Joystick de altura del dron">
               <div class="gamepad-stick-base stick-alt">
@@ -353,7 +400,8 @@
             <button id="btn-close-settings">✕</button>
           </div>
           <div class="settings-presets">
-            <button class="preset-btn" data-preset="mobile">📱 Móvil Fluido</button>
+            <button class="preset-btn" data-preset="chusta">🥔 Móvil chusta</button>
+            <button class="preset-btn" data-preset="mobile">📱 Móvil</button>
             <button class="preset-btn" data-preset="balanced">⚖️ Equilibrado</button>
             <button class="preset-btn" data-preset="ultra">🖥️ Ultra PC</button>
           </div>
@@ -371,6 +419,7 @@
             <label class="setting-row">
               <span>Detalle malla terreno</span>
               <select id="set-terrain-segs">
+                <option value="48">48×48 (Móvil chusta)</option>
                 <option value="64">64×64 (Ligero)</option>
                 <option value="96">96×96 (Móvil recomendado)</option>
                 <option value="128">128×128 (Equilibrado)</option>
@@ -389,11 +438,11 @@
             </label>
             <label class="setting-row">
               <span>Radio carga chunks: <strong id="val-load-radius">980 m</strong></span>
-              <input id="set-load-radius" type="range" min="880" max="1550" step="50" />
+              <input id="set-load-radius" type="range" min="700" max="1550" step="20" />
             </label>
             <label class="setting-row">
               <span>Distancia de visión: <strong id="val-draw-dist">1650 m</strong></span>
-              <input id="set-draw-dist" type="range" min="1300" max="2800" step="100" />
+              <input id="set-draw-dist" type="range" min="1000" max="2800" step="100" />
             </label>
             <label class="setting-row setting-check">
               <span>Sombras en chunks lejanos</span>

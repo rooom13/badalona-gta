@@ -49,6 +49,7 @@ export class SoundEngine {
   private droneMasterGain: GainNode | null = null;
   private wasTurbo = false;
   public muted = false;
+  public volume = 0.7;
   private initialized = false;
 
   public unlock() {
@@ -63,7 +64,7 @@ export class SoundEngine {
 
     this.ctx = new AudioCtx();
     this.masterGain = this.ctx.createGain();
-    this.masterGain.gain.value = this.muted ? 0 : 0.35;
+    this.masterGain.gain.value = this.muted ? 0 : this.volume * 0.5;
     this.masterGain.connect(this.ctx.destination);
 
     // Engine synth
@@ -420,7 +421,15 @@ export class SoundEngine {
   public setMuted(muted: boolean) {
     this.muted = muted;
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(muted ? 0 : 0.35, this.ctx.currentTime, 0.05);
+      this.masterGain.gain.setTargetAtTime(muted ? 0 : this.volume * 0.5, this.ctx.currentTime, 0.05);
+    }
+  }
+
+  public setVolume(v: number) {
+    this.volume = Math.max(0, Math.min(1, v));
+    this.muted = this.volume <= 0.001;
+    if (this.masterGain && this.ctx) {
+      this.masterGain.gain.setTargetAtTime(this.muted ? 0 : this.volume * 0.5, this.ctx.currentTime, 0.04);
     }
   }
 

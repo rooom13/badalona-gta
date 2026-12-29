@@ -8,7 +8,6 @@ import type {
 } from './types';
 import { ElevationService } from './world/ElevationService';
 import { ChunkManager } from './world/ChunkManager';
-import { Google3DTilesLayer } from './world/Google3DTilesLayer';
 import { SkyDome } from './world/SkyDome';
 import { Vehicle, type HeadlightMode } from './entities/Vehicle';
 import { Player } from './entities/Player';
@@ -47,7 +46,6 @@ class BadalonaGame {
 
   private elevation!: ElevationService;
   private chunks!: ChunkManager;
-  private google3D!: Google3DTilesLayer;
   private skyDome!: SkyDome;
 
   private vehicles: Vehicle[] = [];
@@ -151,6 +149,11 @@ class BadalonaGame {
       onShiftUp: () => {
         if (this.inVehicle && !this.inDrone && this.activeVehicle) this.activeVehicle.shiftUp();
       },
+      onToggleAutoGear: () => {
+        if (this.inVehicle && !this.inDrone && this.activeVehicle) {
+          this.activeVehicle.setAutoTransmission(!this.activeVehicle.autoTransmission);
+        }
+      },
       onToggleSport: () => {
         if (this.inVehicle && !this.inDrone && this.activeVehicle) {
           const sport = this.activeVehicle.toggleSportMode();
@@ -208,12 +211,12 @@ class BadalonaGame {
 
   private async bootstrap() {
     const tips = [
-      '💡 Pulsa <b>Tab</b> o <b>⤢</b> en el minimapa para explorar de Sagrada Família a Montgat.',
-      '🏍️ La moto deportiva alcanza <b>400 km/h</b> en 6ª marcha y hace caballitos con <b>Shift + W</b>.',
-      '🔥 Activa el modo <b>Sport [X]</b> para desbloquear el Turbo Nitro pulsando doble <b>W</b>.',
-      '🚁 Pulsa <b>[V]</b> en cualquier momento para despegar con el dron libre sobre la costa.',
-      '🌅 Usa el arco horario arriba a la derecha para ver el amanecer mediterráneo real.',
-      '🏖️ El Pont del Petroli de Badalona se adentra 250 m en el mar frente al Passeig Marítim.',
+      '🏖️ El Pont del Petroli se adentra 250 m en el mar frente a la playa de Badalona.',
+      '🏍️ Puedes cambiar al instante entre Coche GT, Moto 1000RR y Dron en el menú.',
+      '🔥 Activa el modo <b>SPORT</b> para desbloquear el Turbo Nitro y máxima potencia.',
+      '🌅 Usa el selector de hora del día para ver el amanecer o atardecer mediterráneo.',
+      '🗺️ Toca <b>⤢</b> en el minimapa para explorar desde Sagrada Família hasta Montgat.',
+      '✨ Puedes romper las paradas de cristal y tumbar señales o papeleras al chocar.',
     ];
     let tipIdx = 0;
     const tipTimer = window.setInterval(() => {
@@ -222,19 +225,55 @@ class BadalonaGame {
       this.loadingTipEl.innerHTML = tips[tipIdx];
     }, 2400);
 
+    // Smooth micro-progress ticker so the user always sees live entertaining progress while assets load
+    let currentPct = 8;
+    let targetMaxPct = 36;
+    let activeStepIdx = 0;
+    let stepFlavorMsgs = [
+      'Abriendo las calles de la ciudad...',
+      'Midiendo cuestas, playas y paseos marítimos...',
+      'Ubicando los barrios de Badalona, Barcelona y Montgat...',
+    ];
+    let flavorIdx = 0;
+    const progressTicker = window.setInterval(() => {
+      if (currentPct < targetMaxPct) {
+        currentPct = Math.min(targetMaxPct, currentPct + 2);
+      }
+      flavorIdx = (flavorIdx + 1) % stepFlavorMsgs.length;
+      this.updateProgress(currentPct, stepFlavorMsgs[flavorIdx], activeStepIdx);
+    }, 750);
+
+    const setPhase = (pct: number, maxPct: number, step: number, msgs: string[]) => {
+      currentPct = Math.max(currentPct, pct);
+      targetMaxPct = maxPct;
+      activeStepIdx = step;
+      stepFlavorMsgs = msgs;
+      flavorIdx = 0;
+      this.updateProgress(currentPct, msgs[0], step);
+    };
+
     try {
-      this.updateProgress(14, 'Descargando relieve LiDAR 2m Ultra-HD (4096×3600) y manifiesto (333 chunks)...', 0);
+      setPhase(10, 36, 0, [
+        'Abriendo las calles de la ciudad...',
+        'Midiendo cuestas, playas y paseos marítimos...',
+        'Ubicando los barrios de Badalona, Barcelona y Montgat...',
+      ]);
       const base = import.meta.env.BASE_URL;
       const [manRes, elevation] = await Promise.all([
         fetch(`${base}data/world-manifest.json`),
         ElevationService.load(base),
       ]);
       if (!manRes.ok) {
-        throw new Error(`HTTP ${manRes.status} cargando world-manifest.json`);
+        throw new Error(`HTTP ${manRes.status} cargando mapa`);
       }
       const manifest: WorldManifest = await manRes.json();
 
-      this.updateProgress(42, 'Inicializando relieve LiDAR 1:1 (4.8m) y preparando streaming 3D...', 1);
+      setPhase(40, 72, 1, [
+        'Limpiando las calles y barriendo las aceras...',
+        'Pintando pasos de cebra y carriles bici...',
+        'Levantando edificios y colocando palmeras...',
+        'Aparcando coches en la Zona Blava...',
+      ]);
       await new Promise((r) => requestAnimationFrame(r));
       this.elevation = elevation;
       this.chunks = new ChunkManager(manifest, this.elevation);
@@ -245,8 +284,6 @@ class BadalonaGame {
       });
       this.applyGraphicsSettings(this.gfxSettings, false);
       this.scene.add(this.chunks.root);
-      this.google3D = new Google3DTilesLayer(manifest.origin);
-      this.scene.add(this.google3D.group);
 
       const spawn = TELEPORT_SPOTS.marti_pujol_dalt;
       this.savedState = this.loadStateFromUrl();
@@ -255,14 +292,19 @@ class BadalonaGame {
       }
       const preloadX = this.savedState ? this.savedState.x : spawn.x;
       const preloadZ = this.savedState ? this.savedState.z : spawn.z;
-      this.updateProgress(66, 'Cargando calles, fachadas 3D y coches aparcados de tu zona...', 1);
       await this.chunks.preloadAround(preloadX, preloadZ);
 
-      this.updateProgress(84, 'Desplegando vehículos, tráfico IA y motor de audio...', 2);
+      setPhase(76, 89, 2, [
+        'Sacando el GT Supercar y la Moto del garaje...',
+        'Encendiendo semáforos y arrancando el tráfico...',
+      ]);
       await new Promise((r) => requestAnimationFrame(r));
       this.spawnEntities();
 
-      this.updateProgress(94, 'Horneando minimapa metropolitano 2048px y luz solar...', 3);
+      setPhase(92, 99, 3, [
+        'Llenando el mar Mediterráneo y encendiendo el sol...',
+        '¡Últimos retoques en la Rambla!',
+      ]);
       await new Promise((r) => requestAnimationFrame(r));
       this.hud.init(manifest, this.elevation);
       this.timeArc = new TimeArcSlider(document.querySelector('.hud-top-right')!, (mins) =>
@@ -271,7 +313,8 @@ class BadalonaGame {
       this.timeArc.setMinutes(this.timeMinutes, false);
       this.applyTimeMinutes(this.timeMinutes);
 
-      this.updateProgress(100, '¡Barcelona, Badalona y Montgat 3D listos!', 4);
+      window.clearInterval(progressTicker);
+      this.updateProgress(100, '¡Todo listo para arrancar!', 4);
       window.clearInterval(tipTimer);
       setTimeout(() => {
         this.loadingScreen.style.opacity = '0';
@@ -408,7 +451,6 @@ class BadalonaGame {
     if (st.m === 'drone') {
       this.inVehicle = false;
       this.inDrone = true;
-      this.hud.setDroneActive(true);
       this.droneYaw = st.h;
       this.dronePitch = st.p ?? -0.22;
       const baseY = st.y !== undefined ? st.y - 8 : this.elevation.getHeight(st.x, st.z) + 10;
@@ -582,7 +624,6 @@ class BadalonaGame {
 
   private toggleDroneMode() {
     this.inDrone = !this.inDrone;
-    this.hud.setDroneActive(this.inDrone);
     if (this.inDrone) {
       const srcPos = this.inVehicle && this.activeVehicle ? this.activeVehicle.position : this.player.position;
       const srcHeading = this.inVehicle && this.activeVehicle ? this.activeVehicle.heading : this.player.heading;
@@ -692,7 +733,6 @@ class BadalonaGame {
     if (this.inDrone) {
       this.inDrone = false;
       this.drone.root.visible = false;
-      this.hud.setDroneActive(false);
     }
 
     const curPos = wasInDrone
@@ -855,7 +895,7 @@ class BadalonaGame {
         }
         if (code === 'KeyM') {
           this.sound.setMuted(!this.sound.muted);
-          this.hud.setAudioMuted(this.sound.muted);
+          this.hud.setAudioMuted(this.sound.muted, this.sound.volume);
         }
         if (code === 'KeyH') {
           document.getElementById('help-modal')!.classList.toggle('hidden');
@@ -965,26 +1005,19 @@ class BadalonaGame {
       this.teleportTo(teleportSel.value);
       teleportSel.blur();
     });
-    document.getElementById('btn-google3d')!.addEventListener('click', () => {
-      const btn = document.getElementById('btn-google3d')!;
-      if (this.google3D && this.google3D.active) {
-        this.google3D.disable();
-        this.chunks.setProceduralVisible(true);
-        btn.textContent = '🌍 3D Real';
-        btn.style.borderColor = '';
-        return;
+    const vehicleSel = document.getElementById('vehicle-select') as HTMLSelectElement;
+    vehicleSel.addEventListener('change', () => {
+      const val = vehicleSel.value;
+      if (val === 'drone') {
+        if (!this.inDrone) this.toggleDroneMode();
+      } else {
+        if (this.inDrone) this.toggleDroneMode();
+        const wantMoto = val === 'moto';
+        if (this.activeVehicle?.isMoto !== wantMoto) {
+          this.toggleMoto();
+        }
       }
-      const envKey = (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_GOOGLE_MAPS_API_KEY;
-      let key = envKey || localStorage.getItem('google_maps_api_key') || '';
-      if (!key) {
-        key = window.prompt('Introduce tu API Key de Google Maps Platform (Map Tiles API) para cargar Google Photorealistic 3D Tiles:')?.trim() || '';
-        if (!key) return;
-        localStorage.setItem('google_maps_api_key', key);
-      }
-      this.google3D.enable(key, this.camera, this.renderer);
-      this.chunks.setProceduralVisible(false);
-      btn.textContent = '🏙️ 3D Local';
-      btn.style.borderColor = 'rgba(34, 197, 94, 0.9)';
+      vehicleSel.blur();
     });
     document.getElementById('btn-auto-gear')!.addEventListener('click', () => {
       if (this.activeVehicle) {
@@ -997,8 +1030,6 @@ class BadalonaGame {
         if (!sport) this.carTurboActive = false;
       }
     });
-    document.getElementById('btn-moto')!.addEventListener('click', () => this.toggleMoto());
-    document.getElementById('btn-drone')!.addEventListener('click', () => this.toggleDroneMode());
     document.getElementById('btn-time')!.addEventListener('click', (e) => {
       e.stopPropagation();
       this.timeArc.toggle();
@@ -1010,9 +1041,19 @@ class BadalonaGame {
       }
     });
     document.getElementById('btn-cam')!.addEventListener('click', () => this.cycleCamera());
+    const audioVol = document.getElementById('audio-volume') as HTMLInputElement;
     document.getElementById('btn-audio')!.addEventListener('click', () => {
       this.sound.unlock();
-      this.sound.setMuted(!this.sound.muted);
+      if (this.sound.muted && this.sound.volume <= 0.01) {
+        this.sound.setVolume(0.7);
+      } else {
+        this.sound.setMuted(!this.sound.muted);
+      }
+      this.hud.setAudioMuted(this.sound.muted, this.sound.volume);
+    });
+    audioVol.addEventListener('input', () => {
+      this.sound.unlock();
+      this.sound.setVolume(Number(audioVol.value) / 100);
       this.hud.setAudioMuted(this.sound.muted);
     });
     document.getElementById('btn-help')!.addEventListener('click', () => {
@@ -1023,6 +1064,48 @@ class BadalonaGame {
     });
 
     this.setupSettingsModal();
+    this.setupFullscreenButtons();
+  }
+
+  private setupFullscreenButtons() {
+    const btnDesk = document.getElementById('btn-fullscreen');
+    const btnMob = document.getElementById('btn-mobile-fs');
+
+    const toggleFullscreen = async () => {
+      const doc = document as Document & { webkitExitFullscreen?: () => Promise<void>; webkitFullscreenElement?: Element };
+      const root = document.documentElement as HTMLElement & { webkitRequestFullscreen?: () => Promise<void> };
+      const isFs = Boolean(doc.fullscreenElement || doc.webkitFullscreenElement);
+
+      try {
+        if (!isFs) {
+          if (root.requestFullscreen) await root.requestFullscreen({ navigationUI: 'hide' } as FullscreenOptions);
+          else if (root.webkitRequestFullscreen) await root.webkitRequestFullscreen();
+          // Best-effort landscape lock on mobile when entering fullscreen
+          const orient = screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> };
+          orient?.lock?.('landscape').catch(() => {});
+        } else {
+          if (doc.exitFullscreen) await doc.exitFullscreen();
+          else if (doc.webkitExitFullscreen) await doc.webkitExitFullscreen();
+        }
+      } catch {
+        // Ignore if browser denies fullscreen/orientation lock
+      }
+    };
+
+    const syncFsState = () => {
+      const doc = document as Document & { webkitFullscreenElement?: Element };
+      const active = Boolean(doc.fullscreenElement || doc.webkitFullscreenElement);
+      for (const b of [btnDesk, btnMob]) {
+        if (!b) continue;
+        b.classList.toggle('active', active);
+        b.textContent = active ? '⛶ Salir' : '⛶';
+      }
+    };
+
+    btnDesk?.addEventListener('click', () => void toggleFullscreen());
+    btnMob?.addEventListener('click', () => void toggleFullscreen());
+    document.addEventListener('fullscreenchange', syncFsState);
+    document.addEventListener('webkitfullscreenchange', syncFsState);
   }
 
   private applyGraphicsSettings(s: GraphicsSettings, persist = true) {
@@ -1137,7 +1220,7 @@ class BadalonaGame {
 
     modal.querySelectorAll('.preset-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const preset = btn.getAttribute('data-preset') as 'mobile' | 'balanced' | 'ultra';
+        const preset = btn.getAttribute('data-preset') as 'chusta' | 'mobile' | 'balanced' | 'ultra';
         const next = getPresetSettings(preset);
         syncUi(next);
         this.applyGraphicsSettings(next);
@@ -1171,7 +1254,8 @@ class BadalonaGame {
       this.inVehicle,
       this.inDrone,
       Boolean(this.activeVehicle?.sportMode),
-      Boolean(this.activeVehicle?.flipped)
+      Boolean(this.activeVehicle?.flipped),
+      Boolean(this.activeVehicle?.autoTransmission ?? true)
     );
 
     if (this.inDrone) {
@@ -1611,7 +1695,6 @@ class BadalonaGame {
 
     this.updateCamera(dt, focusPos, focusHeading);
     this.skyDome.mesh.position.copy(this.camera.position);
-    if (this.google3D) this.google3D.update(this.camera, this.renderer);
 
     this.hud.update(dt, {
       x: focusPos.x,

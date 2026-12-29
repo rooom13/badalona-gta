@@ -59,8 +59,7 @@ export class HUD {
   private droneHudEl = document.getElementById('drone-hud')!;
   private droneSpeedEl = document.getElementById('hud-drone-speed')!;
   private droneAltEl = document.getElementById('hud-drone-alt')!;
-  private btnMoto = document.getElementById('btn-moto')!;
-  private btnDrone = document.getElementById('btn-drone')!;
+  private vehicleSelect = document.getElementById('vehicle-select') as HTMLSelectElement;
   private vehicleHintEl = document.getElementById('hud-vehicle-hint')!;
   private speedEl = document.getElementById('hud-speed')!;
   private speedMobileEl = document.getElementById('hud-speed-m');
@@ -100,6 +99,7 @@ export class HUD {
   private btnLights = document.getElementById('btn-lights')!;
   private btnCam = document.getElementById('btn-cam')!;
   private btnAudio = document.getElementById('btn-audio')!;
+  private audioVolEl = document.getElementById('audio-volume') as HTMLInputElement | null;
 
   private mapBuffer: HTMLCanvasElement;
   private mapMinX = -4000;
@@ -517,13 +517,11 @@ export class HUD {
       mode === 'chase' ? '🎥 3ª Pers.' : mode === 'cockpit' ? '🏎️ Interior' : '🦅 Águila';
   }
 
-  public setAudioMuted(muted: boolean) {
+  public setAudioMuted(muted: boolean, volume?: number) {
     this.btnAudio.textContent = muted ? '🔇' : '🔊';
-  }
-
-  public setDroneActive(active: boolean) {
-    this.btnDrone.textContent = active ? '🚗 Salir Dron' : '🚁 Dron';
-    this.btnDrone.style.borderColor = active ? 'rgba(56, 189, 248, 0.9)' : '';
+    if (this.audioVolEl && typeof volume === 'number') {
+      this.audioVolEl.value = String(muted ? 0 : Math.round(volume * 100));
+    }
   }
 
   public update(dt: number, state: HUDUpdateState) {
@@ -541,8 +539,10 @@ export class HUD {
     }
 
     const ridingMoto = Boolean(!state.inDrone && state.inVehicle && state.activeVehicle?.isMoto);
-    this.btnMoto.textContent = ridingMoto ? '🚗 Coche' : '🏍️ Moto';
-    this.btnMoto.style.borderColor = ridingMoto ? 'rgba(56, 189, 248, 0.9)' : '';
+    const targetMode = state.inDrone ? 'drone' : ridingMoto ? 'moto' : 'car';
+    if (this.vehicleSelect && this.vehicleSelect.value !== targetMode) {
+      this.vehicleSelect.value = targetMode;
+    }
 
     if (state.inDrone) {
       this.vehicleHudEl.classList.add('hidden');
@@ -568,8 +568,9 @@ export class HUD {
             : v.sportMode
               ? `${vIcon} SPORT · ${v.name}`
               : `${vIcon} NORMAL · ${v.name}`;
-      this.driveModeBtnEl.textContent = v.sportMode ? 'SPORT' : 'NORMAL';
+      this.driveModeBtnEl.textContent = 'SPORT';
       this.driveModeBtnEl.classList.toggle('sport', v.sportMode);
+      this.driveModeBtnEl.setAttribute('aria-pressed', String(v.sportMode));
       this.vehicleHintEl.textContent = v.isMoto
         ? '[X] Normal/Sport · [Espacio] Derrape · [Shift+W] Caballito · [Q/E] Marchas · [B] Coche'
         : '[X] Normal/Sport · [Q/E] Marchas · [B] Moto · [F] Bajar · [Espacio] Derrape';

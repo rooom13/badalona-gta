@@ -21,7 +21,18 @@ export function isMobileDevice(): boolean {
   );
 }
 
-export function getPresetSettings(preset: 'mobile' | 'balanced' | 'ultra'): GraphicsSettings {
+export function getPresetSettings(preset: 'chusta' | 'mobile' | 'balanced' | 'ultra'): GraphicsSettings {
+  if (preset === 'chusta') {
+    return {
+      pixelRatio: 0.75,
+      terrainSegments: 48,
+      shadowQuality: 'off',
+      loadRadius: 720,
+      drawDistance: 1000,
+      distantChunkShadows: false,
+      showMetrics: false,
+    };
+  }
   if (preset === 'mobile') {
     return {
       pixelRatio: Math.min(window.devicePixelRatio || 1, 2),
@@ -68,8 +79,8 @@ export function loadGraphicsSettings(): GraphicsSettings {
         p.shadowQuality === 'off' || p.shadowQuality === 'low' || p.shadowQuality === 'medium' || p.shadowQuality === 'high'
           ? p.shadowQuality
           : fallback.shadowQuality,
-      loadRadius: typeof p.loadRadius === 'number' ? Math.max(850, Math.min(1600, p.loadRadius)) : fallback.loadRadius,
-      drawDistance: typeof p.drawDistance === 'number' ? Math.max(1200, Math.min(3200, p.drawDistance)) : fallback.drawDistance,
+      loadRadius: typeof p.loadRadius === 'number' ? Math.max(700, Math.min(1600, p.loadRadius)) : fallback.loadRadius,
+      drawDistance: typeof p.drawDistance === 'number' ? Math.max(1000, Math.min(3200, p.drawDistance)) : fallback.drawDistance,
       distantChunkShadows: typeof p.distantChunkShadows === 'boolean' ? p.distantChunkShadows : fallback.distantChunkShadows,
       showMetrics: typeof p.showMetrics === 'boolean' ? p.showMetrics : fallback.showMetrics,
     };
