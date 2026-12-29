@@ -362,6 +362,7 @@ class BadalonaGame {
     const snapped = this.snapToNearestRoad(startSpot.x, startSpot.z, startSpot.heading);
 
     const supercar = new Vehicle('supercar', '#dc2626');
+    supercar.root.scale.setScalar(0.84);
     supercar.setOccupied(true);
     supercar.placeAt(snapped.x, snapped.z, snapped.heading, this.elevation);
     this.scene.add(supercar.root);

@@ -808,8 +808,9 @@ export class Vehicle {
     }
 
     // Dual front+rear bumper spheres so the car's nose & tail collide accurately without penetrating walls/parked cars!
-    const colRadius = this.isMoto ? 0.42 : 0.84;
-    const colOffset = this.isMoto ? 0.55 : 0.95;
+    const colScale = this.root.scale.x;
+    const colRadius = (this.isMoto ? 0.42 : 0.84) * colScale;
+    const colOffset = (this.isMoto ? 0.55 : 0.95) * colScale;
     let resX = clampedX;
     let resZ = clampedZ;
     let hit = false;

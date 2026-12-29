@@ -179,7 +179,7 @@ export function buildBuildings(
     const cx = sumX / pts.length;
     const cz = sumZ / pts.length;
 
-    if (shouldSuppressBuildingForLandmark(cx, cz)) continue;
+    if (shouldSuppressBuildingForLandmark(cx, cz, pts)) continue;
 
     if (!b.mh) {
       collider.addBuilding(pts, chunkKey);

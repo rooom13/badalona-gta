@@ -26,7 +26,7 @@ export class Drone {
   public speed = 0;
   public accelLoad = 0; // 0..1+ instantaneous motor thrust / acceleration load
   public altitudeAGL = 0;
-  public speedScale = 1.0; // Mouse-wheel adjustable drone speed multiplier (0.15x .. 12.0x)
+  public speedScale = 1.0; // Mouse-wheel adjustable drone speed multiplier (0.015x .. 12.0x)
 
   constructor() {
     this.root.add(this.bodyGroup);
@@ -104,7 +104,7 @@ export class Drone {
   public adjustSpeedScale(deltaY: number) {
     // Scroll up (deltaY < 0) = faster, scroll down (deltaY > 0) = slower!
     const factor = deltaY < 0 ? 1.22 : 1 / 1.22;
-    this.speedScale = THREE.MathUtils.clamp(this.speedScale * factor, 0.15, 12.0);
+    this.speedScale = THREE.MathUtils.clamp(this.speedScale * factor, 0.015, 12.0);
   }
 
   public update(dt: number, input: DroneInput, elevation: ElevationService) {
@@ -113,7 +113,7 @@ export class Drone {
     this.pitch = input.pitch;
 
     const maxSpeed = (input.turbo ? 555.56 : 555.56) * this.speedScale; // 555.56 m/s = 2000 km/h top speed
-    const vertSpeed = (input.turbo ? 120 : 48) * Math.max(0.4, Math.min(5.0, this.speedScale));
+    const vertSpeed = (input.turbo ? 120 : 48) * Math.max(0.12, Math.min(5.0, this.speedScale));
 
     // Deep progressive curve so flying slowly around streets/landmarks is effortless,
     // and full 2000 km/h requires stretching the stick all the way to the limit:

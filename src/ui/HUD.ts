@@ -549,7 +549,10 @@ export class HUD {
       this.footHudEl.classList.add('hidden');
       this.droneHudEl.classList.remove('hidden');
       this.interactEl.classList.add('hidden');
-      this.modeEl.textContent = `🚁 DRON LIBRE · Vel ×${state.droneSpeedScale.toFixed(1)}`;
+      const scaleFmt = state.droneSpeedScale < 0.1
+        ? state.droneSpeedScale.toFixed(2)
+        : state.droneSpeedScale.toFixed(1);
+      this.modeEl.textContent = `🚁 DRON LIBRE · Vel ×${scaleFmt}`;
       this.droneSpeedEl.textContent = String(Math.round(state.droneSpeedKmh));
       this.droneAltEl.textContent = `${Math.round(state.droneAltAgl)}m`;
     } else if (state.inVehicle && state.activeVehicle) {
@@ -747,6 +750,7 @@ export class HUD {
   private drawMinimap(state: HUDUpdateState) {
     this.lastPlayerX = state.x;
     this.lastPlayerZ = state.z;
+    if (this.minimapContainer) return;
 
     const ctx = this.minimapCtx;
     const w = this.minimapCanvas.width;

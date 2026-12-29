@@ -210,20 +210,22 @@ export class MobileControls {
     let gasPointerId: number | null = null;
     const updateGasFromY = (clientY: number) => {
       const rect = this.btnGas.getBoundingClientRect();
-      const rawFrac = (rect.bottom - clientY) / Math.max(1, rect.height);
-      const lowCruise = 0.14;
+      const rawFrac = Math.max(0, (rect.bottom - clientY) / Math.max(1, rect.height));
+      // Taller pedal low-speed precision curve:
+      // - Bottom 45%: smooth 4% -> 25% throttle for easy low-speed control
+      // - Upper 55%: progressive 25% -> 100% power curve
       const throttle =
-        rawFrac <= 1 / 3
-          ? lowCruise
-          : Math.min(1.0, lowCruise + ((rawFrac - 1 / 3) / (2 / 3)) * (1.0 - lowCruise));
+        rawFrac <= 0.45
+          ? 0.04 + (rawFrac / 0.45) * 0.21
+          : Math.min(1.0, 0.25 + Math.pow((rawFrac - 0.45) / 0.55, 1.45) * 0.75);
 
       this.state.throttle = throttle;
       if (!this.sportMode) {
         this.state.turbo = false;
-      } else if (rawFrac > 1.08) {
+      } else if (rawFrac > 1.05) {
         this.state.turbo = true;
       }
-      const fillPct = Math.round(Math.max(0.14, Math.min(1.0, rawFrac)) * 100);
+      const fillPct = Math.round(Math.max(0.05, Math.min(1.0, rawFrac)) * 100);
       this.gasFillEl.style.height = `${fillPct}%`;
       const nitroActive = this.sportMode && this.state.turbo;
       this.gasPctEl.textContent = nitroActive ? 'NITRO' : `${Math.round(throttle * 100)}%`;
@@ -396,25 +398,25 @@ export class MobileControls {
     }
 
     const deltaDeg = rawDeg - this.tiltNeutralDeg;
-    const deadzone = 2.0;
-    const maxTiltDeg = 27.0;
+    const deadzone = 3.5;
+    const maxTiltDeg = 42.0;
 
     // Smooth physical tilt angle (radians) so the 3D camera can stay horizon-locked with the phone
     const clampedRad = THREE.MathUtils.degToRad(Math.max(-32, Math.min(32, deltaDeg)));
-    this.state.tiltRollRad = this.state.tiltRollRad + (clampedRad - this.state.tiltRollRad) * 0.32;
+    this.state.tiltRollRad = this.state.tiltRollRad + (clampedRad - this.state.tiltRollRad) * 0.24;
 
     if (Math.abs(deltaDeg) <= deadzone) {
       this.tiltTargetSteer = 0;
     } else {
       const sign = Math.sign(deltaDeg);
       const norm = Math.min(1, (Math.abs(deltaDeg) - deadzone) / (maxTiltDeg - deadzone));
-      // Slight progressive curve (1.16) keeps 300-400 km/h straightaways steady while giving full cornering lock!
-      this.tiltTargetSteer = sign * Math.pow(norm, 1.16);
+      // Gentler progressive curve (1.65) + wider max tilt (42°) for calmer mobile tilt steering
+      this.tiltTargetSteer = sign * Math.pow(norm, 1.65);
     }
 
     // If user isn't overriding with thumb on the virtual wheel, smoothly filter gyroscope steering
     if (this.wheelPointerId === null) {
-      this.state.steer = this.state.steer + (this.tiltTargetSteer - this.state.steer) * 0.36;
+      this.state.steer = this.state.steer + (this.tiltTargetSteer - this.state.steer) * 0.24;
       if (Math.abs(this.state.steer) < 0.015) this.state.steer = 0;
       this.wheelSvg.style.transform = `rotate(${(-this.state.steer * 130).toFixed(1)}deg)`;
     }

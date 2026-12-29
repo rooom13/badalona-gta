@@ -124,23 +124,15 @@ export function buildSkylineLandmarks(this: ChunkManager): THREE.Group {
     group.add(g);
   }
 
-  // 4. FÀBRICA D'ANÍS DEL MONO (Historic Red-Brick Chimney beside Pont del Petroli: x=1035, z=348)
+  // 4. FÀBRICA D'ANÍS DEL MONO BANNER (1:1 building + chimney are rendered by BadalonaLandmarksBuilder)
   {
-    const x = 1035, z = 348;
+    const x = 1083.7;
+    const z = 202.4;
     const y = this.elevation.getHeight(x, z);
-    const g = new THREE.Group();
-    g.position.set(x, y, z);
-    const brickMat = new THREE.MeshStandardMaterial({ color: '#9a4632', roughness: 0.88 });
-    const chimney = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 1.85, 34, 10), brickMat);
-    chimney.position.y = 17;
-    chimney.castShadow = true;
-    const crown = new THREE.Mesh(new THREE.CylinderGeometry(1.25, 1.0, 1.4, 10), brickMat);
-    crown.position.y = 34;
     const sp = makeBanner("FÀBRICA ANÍS DEL MONO", 'PATRIMONI INDUSTRIAL 1870', '#7f1d1d', '#f59e0b');
-    sp.position.set(0, 38, 0);
+    sp.position.set(x, y + 38, z);
     sp.scale.set(11, 3.1, 1);
-    g.add(chimney, crown, sp);
-    group.add(g);
+    group.add(sp);
   }
 
   return group;

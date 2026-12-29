@@ -197,6 +197,10 @@ export function buildPiers(
   for (const pier of data.piers) {
     const pts = pier.p;
     if (pts.length < 3) continue;
+    // Pont del Petroli is replaced by the 1:1 landmark model in BadalonaLandmarksBuilder
+    const dxP = pts[0][0] - 1087.9;
+    const dzP = pts[0][1] - 323.6;
+    if (dxP * dxP + dzP * dzP < 200 * 200) continue;
     const shape = new THREE.Shape();
     shape.moveTo(pts[0][0], -pts[0][1]);
     for (let i = 1; i < pts.length; i++) shape.lineTo(pts[i][0], -pts[i][1]);
