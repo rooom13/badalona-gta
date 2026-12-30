@@ -57,7 +57,8 @@ export class ChunkManager {
   activeDrivableRoads: OSMRoad[] = [];
   activeNamedSegments: RoadSegment[] = [];
   activeDrivableSurfaces: THREE.Mesh[] = [];
-  speedBumps: { x: number; z: number }[] = [];
+  speedBumps: { x: number; z: number; yaw: number; cosY: number; sinY: number; halfW: number; width: number; snapped: boolean }[] = [];
+  speedBumpMesh: THREE.InstancedMesh | null = null;
   globalContainers: DynamicContainer[] = [];
   globalBenches: DynamicBench[] = [];
   globalPoles: DynamicPole[] = [];
@@ -232,7 +233,7 @@ export class ChunkManager {
       const res = await fetch(this.assetUrl('/data/street-details.json'));
       if (!res.ok) return;
       const data: {
-        bumps: { x: number; z: number; t: string }[];
+        bumps: { x: number; z: number; t: string; yaw?: number; w?: number }[];
         benches: [number, number][];
         bins: [number, number][];
         recycling: [number, number][];
@@ -240,24 +241,42 @@ export class ChunkManager {
 
       const dummy = new THREE.Object3D();
 
-      // 1. 149 REAL 3D Speed Bumps (badenes / coixins berlinesos) with physical suspension jolt!
+      // 1. 149 REAL 3D Speed Bumps (single full-width yellow strip perpendicular to road with rounded relief)
       if (data.bumps && data.bumps.length > 0) {
-        this.speedBumps = data.bumps.map((b) => ({ x: b.x, z: b.z }));
-        const bumpGeo = new THREE.BoxGeometry(3.4, 0.14, 1.4);
-        bumpGeo.translate(0, 0.07, 0);
+        this.speedBumps = data.bumps.map((b) => {
+          const yaw = b.yaw ?? 0;
+          const width = b.w ?? 5.4;
+          return {
+            x: b.x,
+            z: b.z,
+            yaw,
+            cosY: Math.cos(yaw),
+            sinY: Math.sin(yaw),
+            halfW: width * 0.5,
+            width,
+            snapped: false,
+          };
+        });
+        const bumpGeo = this.createSpeedBumpGeometry();
         const bumps = new THREE.InstancedMesh(bumpGeo, this.mats.speedBump, data.bumps.length);
         bumps.receiveShadow = true;
-        for (let i = 0; i < data.bumps.length; i++) {
-          const b = data.bumps[i];
+        for (let i = 0; i < this.speedBumps.length; i++) {
+          const b = this.speedBumps[i];
           const y = this.elevation.getHeight(b.x, b.z) + 0.48;
           dummy.position.set(b.x, y, b.z);
-          dummy.rotation.set(0, (i * 0.78) % Math.PI, 0);
-          dummy.scale.set(1, 1, 1);
+          dummy.rotation.set(0, b.yaw, 0);
+          dummy.scale.set(b.width, 1, 1);
           dummy.updateMatrix();
           bumps.setMatrixAt(i, dummy.matrix);
         }
         bumps.instanceMatrix.needsUpdate = true;
+        this.speedBumpMesh = bumps;
         this.root.add(bumps);
+
+        // Snap any bumps whose chunks are already loaded to the exact rendered road height
+        for (const [k, ch] of this.loaded) {
+          this.snapSpeedBumpsForChunk(k, ch);
+        }
       }
 
       // 2. 1,458 REAL OSM Benches at exact Badalona/Santa Coloma/Sant Adrià coordinates!
@@ -403,6 +422,7 @@ export class ChunkManager {
         const built = ChunkBuilder.build(data, cs, this.elevation, this.collider, this.mats);
         this.loaded.set(k, built);
         this.proceduralRoot.add(built.group);
+        this.snapSpeedBumpsForChunk(k, built);
       })
     );
     this.listsDirty = true;
@@ -486,6 +506,7 @@ export class ChunkManager {
         );
         this.loaded.set(next.key, built);
         this.proceduralRoot.add(built.group);
+        this.snapSpeedBumpsForChunk(next.key, built);
         this.listsDirty = true;
       }
     }
@@ -553,6 +574,87 @@ export class ChunkManager {
     return this.activeNamedSegments;
   }
 
+  private createSpeedBumpGeometry(): THREE.BufferGeometry {
+    // Smooth arched profile (unit width along X, 1.1m along Z, 0.11m crest height) extruded along X
+    const halfLen = 0.55;
+    const height = 0.11;
+    const shape = new THREE.Shape();
+    shape.moveTo(-halfLen, 0);
+    const segs = 6;
+    for (let i = 1; i < segs; i++) {
+      const t = i / segs;
+      const z = -halfLen + t * (2 * halfLen);
+      const y = height * Math.sin(t * Math.PI);
+      shape.lineTo(z, y);
+    }
+    shape.lineTo(halfLen, 0);
+    shape.closePath();
+
+    const geo = new THREE.ExtrudeGeometry(shape, {
+      depth: 1.0,
+      bevelEnabled: false,
+      curveSegments: 1,
+    });
+    // ExtrudeGeometry extrudes along +Z from 0..1; rotate so extrusion is along X in [-0.5, +0.5] and profile lies in Z
+    geo.translate(0, 0, -0.5);
+    geo.rotateY(Math.PI * 0.5);
+    geo.computeVertexNormals();
+    return geo;
+  }
+
+  private snapSpeedBumpsForChunk(chunkKey: string, ch: { drivableSurfaces: THREE.Mesh[] }): void {
+    if (!this.speedBumpMesh || ch.drivableSurfaces.length === 0) return;
+    const cs = this.manifest.chunkSize;
+    const dummy = this.containerDummy;
+    let dirty = false;
+    for (let i = 0; i < this.speedBumps.length; i++) {
+      const b = this.speedBumps[i];
+      if (b.snapped) continue;
+      const bKey = `${Math.floor(b.x / cs)}_${Math.floor(b.z / cs)}`;
+      if (bKey !== chunkKey) continue;
+
+      const baseY = this.elevation.getHeight(b.x, b.z);
+      this.rayOrigin.set(b.x, baseY + 12, b.z);
+      this.raycaster.set(this.rayOrigin, this.downVec);
+      this.raycaster.far = 24;
+      const hits = this.raycaster.intersectObjects(ch.drivableSurfaces, false);
+      if (hits.length > 0) {
+        let bestY = hits[0].point.y;
+        for (let h = 1; h < hits.length; h++) {
+          if (hits[h].point.y > bestY && hits[h].point.y < baseY + 3) {
+            bestY = hits[h].point.y;
+          }
+        }
+        dummy.position.set(b.x, bestY + 0.005, b.z);
+        dummy.rotation.set(0, b.yaw, 0);
+        dummy.scale.set(b.width, 1, 1);
+        dummy.updateMatrix();
+        this.speedBumpMesh.setMatrixAt(i, dummy.matrix);
+        b.snapped = true;
+        dirty = true;
+      }
+    }
+    if (dirty) {
+      this.speedBumpMesh.instanceMatrix.needsUpdate = true;
+    }
+  }
+
+  private getSpeedBumpHeight(x: number, z: number): number {
+    for (let i = 0; i < this.speedBumps.length; i++) {
+      const b = this.speedBumps[i];
+      const dx = x - b.x;
+      const dz = z - b.z;
+      if (Math.abs(dx) > b.halfW + 1.0 || Math.abs(dz) > b.halfW + 1.0) continue;
+      // Project into bump local frame: u along X (across road), v along Z (along road)
+      const u = dx * b.cosY - dz * b.sinY;
+      const v = dx * b.sinY + dz * b.cosY;
+      if (Math.abs(u) <= b.halfW && Math.abs(v) <= 0.55) {
+        return 0.11 * Math.cos((v / 0.55) * Math.PI * 0.5);
+      }
+    }
+    return 0;
+  }
+
   /**
    * Returns surface vertical offset above base road height at world (x, z):
    * - 0.00m on asphalt roadway
@@ -560,15 +662,8 @@ export class ChunkManager {
    * Used by 4-wheel vehicle suspension so climbing a Badalona curb physically jolts each wheel!
    */
   public getCurbOffset(x: number, z: number): number {
-    // Check if wheel is rolling over one of the 149 real OSM speed bumps (badenes)!
-    for (let i = 0; i < this.speedBumps.length; i++) {
-      const b = this.speedBumps[i];
-      const dx = x - b.x;
-      const dz = z - b.z;
-      if (dx * dx + dz * dz < 2.25) {
-        return 0.13; // Physical +13cm speed bump jolt on the car's suspension!
-      }
-    }
+    const bumpH = this.getSpeedBumpHeight(x, z);
+    if (bumpH > 0) return bumpH;
 
     const segs = this.getActiveNamedSegments();
     let minDist = Infinity;
@@ -627,17 +722,8 @@ export class ChunkManager {
    * (zero wheel sinking even on steep cross-sloped hills!), plus speed-bump jolts.
    */
   public sampleDriveHeight(x: number, z: number, refY: number): number {
-    // Check physical speed bump (+13cm)
-    let bumpBoost = 0;
-    for (let i = 0; i < this.speedBumps.length; i++) {
-      const b = this.speedBumps[i];
-      const dx = x - b.x;
-      const dz = z - b.z;
-      if (dx * dx + dz * dz < 2.25) {
-        bumpBoost = 0.13;
-        break;
-      }
-    }
+    // Check physical speed bump (smooth +11cm arch across street width)
+    const bumpBoost = this.getSpeedBumpHeight(x, z);
 
     const baseTerrainY = this.elevation.getHeight(x, z) + 0.50 + bumpBoost;
 

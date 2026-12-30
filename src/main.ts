@@ -814,6 +814,86 @@ class BadalonaGame {
     return best;
   }
 
+  private initTeleportSearch() {
+    const btn = document.getElementById('btn-teleport');
+    const panel = document.getElementById('teleport-panel');
+    const searchEl = document.getElementById('teleport-search') as HTMLInputElement | null;
+    const listEl = document.getElementById('teleport-list');
+    if (!btn || !panel || !searchEl || !listEl) return;
+
+    const norm = (s: string) =>
+      s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
+    const items: { id: string; btn: HTMLButtonElement; haystack: string }[] = [];
+    for (const spot of Object.values(TELEPORT_SPOTS)) {
+      const itemBtn = document.createElement('button');
+      itemBtn.type = 'button';
+      itemBtn.className = 'teleport-item';
+      itemBtn.textContent = spot.label;
+      itemBtn.addEventListener('click', () => {
+        this.teleportTo(spot.id);
+        panel.classList.add('hidden');
+        searchEl.blur();
+      });
+      listEl.appendChild(itemBtn);
+      items.push({ id: spot.id, btn: itemBtn, haystack: norm(`${spot.label} ${spot.id}`) });
+    }
+
+    const emptyEl = document.createElement('div');
+    emptyEl.className = 'teleport-empty';
+    emptyEl.textContent = 'Sin resultados';
+    emptyEl.style.display = 'none';
+    listEl.appendChild(emptyEl);
+
+    const filter = () => {
+      const q = norm(searchEl.value.trim());
+      let visible = 0;
+      for (const it of items) {
+        const match = !q || it.haystack.includes(q);
+        it.btn.style.display = match ? '' : 'none';
+        if (match) visible++;
+      }
+      emptyEl.style.display = visible === 0 ? '' : 'none';
+    };
+
+    const closePanel = () => panel.classList.add('hidden');
+
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const willOpen = panel.classList.contains('hidden');
+      document.getElementById('time-arc-panel')?.classList.add('hidden');
+      panel.classList.toggle('hidden', !willOpen);
+      if (willOpen) {
+        searchEl.value = '';
+        filter();
+        requestAnimationFrame(() => searchEl.focus());
+      }
+    });
+
+    searchEl.addEventListener('input', filter);
+    searchEl.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        const q = norm(searchEl.value.trim());
+        const first = items.find((it) => !q || it.haystack.includes(q));
+        if (first) {
+          this.teleportTo(first.id);
+          closePanel();
+          searchEl.blur();
+        }
+      } else if (e.key === 'Escape') {
+        closePanel();
+        searchEl.blur();
+      }
+    });
+
+    document.addEventListener('pointerdown', (e) => {
+      const t = e.target as Node | null;
+      if (!panel.classList.contains('hidden') && t && !panel.contains(t) && t !== btn) {
+        closePanel();
+      }
+    });
+  }
+
   private async teleportTo(spotId: string) {
     const spot = TELEPORT_SPOTS[spotId];
     if (!spot) return;
@@ -862,6 +942,11 @@ class BadalonaGame {
     });
 
     window.addEventListener('keydown', (e) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) {
+        if (e.code === 'Escape') target.blur();
+        return;
+      }
       this.sound.unlock();
       const code = e.code;
       if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(code)) {
@@ -1010,11 +1095,7 @@ class BadalonaGame {
       { passive: true }
     );
 
-    const teleportSel = document.getElementById('teleport-select') as HTMLSelectElement;
-    teleportSel.addEventListener('change', () => {
-      this.teleportTo(teleportSel.value);
-      teleportSel.blur();
-    });
+    this.initTeleportSearch();
     const vehicleSel = document.getElementById('vehicle-select') as HTMLSelectElement;
     vehicleSel.addEventListener('change', () => {
       const val = vehicleSel.value;

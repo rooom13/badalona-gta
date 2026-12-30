@@ -10,6 +10,8 @@ import { createCanCasacuberta } from './landmarks/canCasacuberta';
 import { createCanMiravitges } from './landmarks/canMiravitges';
 import { createCanRuti } from './landmarks/canRuti';
 import { createCasaEnricPavillard } from './landmarks/casaEnricPavillard';
+import { createCasaPereBusquets } from './landmarks/casaPereBusquets';
+import { createCentreCulturalElCarme } from './landmarks/centreCulturalElCarme';
 import { createCasesModernistesRambla } from './landmarks/casesModernistesRambla';
 import { createCastellGodmar } from './landmarks/castellGodmar';
 import { createConservatoriBadalona } from './landmarks/conservatori';
@@ -32,7 +34,6 @@ import { createPortCapitania } from './landmarks/portCapitania';
 import { createSantJeroniMurtra } from './landmarks/santJeroniMurtra';
 import { createSantJosep } from './landmarks/santJosep';
 import { createSantaMariaChurch } from './landmarks/santaMaria';
-import { createTeatreZorrilla } from './landmarks/teatreZorrilla';
 import { createTresXemeneies } from './landmarks/tresXemeneies';
 import { createEscolaVentosMir } from './landmarks/ventosMir';
 
@@ -62,6 +63,8 @@ export interface LandmarkModelSpec {
     rotY: number;
     suppressRadius?: number;
     suppressAnyVertex?: boolean;
+    /** Optional ground-level [width, depth] collider override (avoids overhanging balconies/eaves) */
+    colliderSize?: [number, number];
   };
 }
 
@@ -94,7 +97,7 @@ export const BADALONA_MODEL_SPECS: LandmarkModelSpec[] = [
       },
     ],
     build: batched(createAjuntamentBadalona),
-    placement: { x: 1175.0, z: -653.2, rotY: -0.8223, suppressRadius: 15.0 },
+    placement: { x: 1178.4, z: -649.8, rotY: -0.8223, suppressRadius: 16.0, colliderSize: [20.9, 18.7] },
   },
   {
     id: 'estacio_renfe_badalona',
@@ -142,7 +145,7 @@ export const BADALONA_MODEL_SPECS: LandmarkModelSpec[] = [
       },
     ],
     build: batched(createConservatoriBadalona),
-    placement: { x: 1275.4, z: -809.6, rotY: -0.76, suppressRadius: 22.0 },
+    placement: { x: 1275.4, z: -809.6, rotY: -0.76, suppressRadius: 15.0 },
   },
   {
     id: 'escola_ventos_mir',
@@ -550,7 +553,7 @@ export const BADALONA_MODEL_SPECS: LandmarkModelSpec[] = [
       },
     ],
     build: batched(createMercatMaignonNou),
-    placement: { x: 1147.03, z: -403.55, rotY: 0.6206, suppressRadius: 12.0 },
+    placement: { x: 1147.03, z: -403.55, rotY: 0.6206, suppressRadius: 12.0, colliderSize: [35.6, 23.6] },
   },
   {
     id: 'escorxador',
@@ -690,30 +693,6 @@ export const BADALONA_MODEL_SPECS: LandmarkModelSpec[] = [
     ],
     build: batched(createElCircol),
     placement: { x: 1157.49, z: -673.42, rotY: 0.7411, suppressRadius: 18.0 },
-  },
-  {
-    id: 'teatre_zorrilla',
-    name: 'Teatre Zorrilla',
-    city: 'Badalona',
-    location: 'c/ del Canonge Baranera, 17',
-    description:
-      'Teatro histórico del Centre de Badalona (1868) con fachada neoclásica, marquesina y torre escénica.',
-    cameraDist: 56,
-    cameraHeight: 20,
-    referenceImages: [
-      {
-        url: commonsImg('Teatre_Zorrilla_Badalona_Centre.jpg'),
-        sourceUrl: commonsPage('Teatre_Zorrilla_Badalona_Centre.jpg'),
-        label: 'Teatre Zorrilla · Fachada c/ Canonge Baranera',
-      },
-      {
-        url: commonsImg('Teatre_Zorrilla_bdn.jpg'),
-        sourceUrl: commonsPage('Teatre_Zorrilla_bdn.jpg'),
-        label: 'Teatre Zorrilla · Vista general',
-      },
-    ],
-    build: batched(createTeatreZorrilla),
-    placement: { x: 1318.1, z: -547.4, rotY: 0.8163, suppressRadius: 34.0 },
   },
   {
     id: 'cases_modernistes_rambla',
@@ -889,6 +868,64 @@ export const BADALONA_MODEL_SPECS: LandmarkModelSpec[] = [
     build: batched(createCanMiravitges),
     placement: { x: -550.0, z: -3004.0, rotY: 0.836, suppressRadius: 36.0 },
   },
+  {
+    id: 'casa_pere_busquets',
+    name: 'Casa Pere Busquets (Can Giralt)',
+    city: 'Badalona',
+    location: 'c/ del Temple, 25 / Via Augusta (BCIL)',
+    description:
+      'Torre modernista (1914, Joan Amigó i Barriga) en esquina achaflanada con capcer escalonado y tejas verdes, balcón corrido de forja, reixes curvas y torre-mirador de obra vista.',
+    cameraDist: 34,
+    cameraHeight: 14,
+    referenceImages: [
+      {
+        url: commonsImg('(Badalona) Casa Pere Busquets.jpg'),
+        sourceUrl: commonsPage('(Badalona) Casa Pere Busquets.jpg'),
+        label: 'Vista general · Torre i capcer',
+      },
+      {
+        url: commonsImg('09 Casa Pere Busquets, c. Temple 25 - via Augusta (Badalona).jpg'),
+        sourceUrl: commonsPage('09 Casa Pere Busquets, c. Temple 25 - via Augusta (Badalona).jpg'),
+        label: 'Façana en xamfrà · c/ Temple / Via Augusta',
+      },
+      {
+        url: commonsImg('107 Casa Pere Busquets, c. Temple 25 - Via Augusta (Badalona).jpg'),
+        sourceUrl: commonsPage('107 Casa Pere Busquets, c. Temple 25 - Via Augusta (Badalona).jpg'),
+        label: 'Terrat posterior i baranes de forja',
+      },
+    ],
+    build: batched(createCasaPereBusquets),
+    placement: { x: 1159.0, z: -802.0, rotY: Math.PI, suppressRadius: 12.0, colliderSize: [14.0, 14.0] },
+  },
+  {
+    id: 'centre_cultural_el_carme',
+    name: 'Centre Cultural El Carme',
+    city: 'Badalona',
+    location: 'c/ de Francesc Layret, 78-82',
+    description:
+      'Equipamiento cultural contemporáneo (2012) formado por volúmenes apilados en voladizo revestidos de lamas horizontales de aluminio anodizado, con Oficina de Turisme en la planta baja.',
+    cameraDist: 44,
+    cameraHeight: 16,
+    referenceImages: [
+      {
+        url: commonsImg('Centre Cultural el Carme (Badalona) - 20261023 105115.jpg'),
+        sourceUrl: commonsPage('Centre Cultural el Carme (Badalona) - 20261023 105115.jpg'),
+        label: 'Entrada Oficina de Turisme i voladissos',
+      },
+      {
+        url: commonsImg('Centre Cultural el Carme (Badalona) - 20261023 105330.jpg'),
+        sourceUrl: commonsPage('Centre Cultural el Carme (Badalona) - 20261023 105330.jpg'),
+        label: 'Volums superiors amb lamel·les',
+      },
+      {
+        url: commonsImg('Centre Cultural el Carme (Badalona) - 20261023 105357.jpg'),
+        sourceUrl: commonsPage('Centre Cultural el Carme (Badalona) - 20261023 105357.jpg'),
+        label: 'Vista des de c/ de Francesc Layret',
+      },
+    ],
+    build: batched(createCentreCulturalElCarme),
+    placement: { x: 1267.7, z: -726.3, rotY: -0.799, colliderSize: [39.6, 21.8] },
+  },
 ];
 
 /**
@@ -949,14 +986,22 @@ export function buildBadalonaLandmarks(
     // Register solid collision footprint in world XZ
     if (spec.id === 'anis_del_mono') {
       collider.addCircle(x, z, 1.4, chunkKey);
-    } else if (!localBox.isEmpty()) {
+    } else if (spec.placement.colliderSize || !localBox.isEmpty()) {
       const cosR = Math.cos(rotY);
       const sinR = Math.sin(rotY);
+      const [minX, maxX, minZ, maxZ] = spec.placement.colliderSize
+        ? [
+            -spec.placement.colliderSize[0] * 0.5,
+            spec.placement.colliderSize[0] * 0.5,
+            -spec.placement.colliderSize[1] * 0.5,
+            spec.placement.colliderSize[1] * 0.5,
+          ]
+        : [localBox.min.x, localBox.max.x, localBox.min.z, localBox.max.z];
       const localCorners: [number, number][] = [
-        [localBox.min.x, localBox.min.z],
-        [localBox.max.x, localBox.min.z],
-        [localBox.max.x, localBox.max.z],
-        [localBox.min.x, localBox.max.z],
+        [minX, minZ],
+        [maxX, minZ],
+        [maxX, maxZ],
+        [minX, maxZ],
       ];
       const worldPts: [number, number][] = localCorners.map(([lx, lz]) => [
         x + lx * cosR + lz * sinR,

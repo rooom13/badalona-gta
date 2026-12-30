@@ -319,11 +319,5 @@ export function createMercatMaignonNou(): THREE.Group {
     addBox(1.8, 0.55, 1.25, hx, 5.58, 5.6, galvMat);
   }
 
-  // --- 9. Outdoor Bistro Tables near Side Entrance (-Z) ---
-  for (const tx of [-12.6, -14.4]) {
-    addBox(0.75, 0.05, 0.75, tx, 0.74, -halfW - 1.35, fasciaMat, false, false);
-    addBox(0.08, 0.72, 0.08, tx, 0.36, -halfW - 1.35, darkSteelMat, false, false);
-  }
-
   return g;
 }

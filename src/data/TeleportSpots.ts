@@ -219,13 +219,6 @@ export const TELEPORT_SPOTS: Record<string, TeleportLocation> = {
     z: -649.2,
     heading: 0.19,
   },
-  teatre_zorrilla: {
-    id: 'teatre_zorrilla',
-    label: 'Teatre Zorrilla (c/ Canonge Baranera)',
-    x: 1320.2,
-    z: -520.9,
-    heading: 0.08,
-  },
   cases_modernistes_rambla: {
     id: 'cases_modernistes_rambla',
     label: 'Cases Modernistes (La Rambla / c/ de Mar)',
@@ -260,5 +253,19 @@ export const TELEPORT_SPOTS: Record<string, TeleportLocation> = {
     x: -527.7,
     z: -2983.9,
     heading: 0.84,
+  },
+  casa_pere_busquets: {
+    id: 'casa_pere_busquets',
+    label: 'Casa Pere Busquets (Can Giralt)',
+    x: 1158.7,
+    z: -824.0,
+    heading: Math.PI,
+  },
+  centre_cultural_el_carme: {
+    id: 'centre_cultural_el_carme',
+    label: 'Centre Cultural El Carme',
+    x: 1242.1,
+    z: -734.8,
+    heading: -1.25,
   },
 };

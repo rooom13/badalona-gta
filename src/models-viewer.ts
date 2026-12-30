@@ -180,6 +180,10 @@ function loadModel(spec: LandmarkModelSpec) {
   window.history.replaceState(null, '', `#${spec.id}`);
 }
 
+const normSearch = (s: string) =>
+  s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
+const modelCards: { spec: LandmarkModelSpec; btn: HTMLButtonElement; haystack: string }[] = [];
 for (const spec of BADALONA_MODEL_SPECS) {
   const btn = document.createElement('button');
   btn.className = 'model-card';
@@ -187,6 +191,43 @@ for (const spec of BADALONA_MODEL_SPECS) {
   btn.innerHTML = `<div class="mc-title">${spec.name}</div><div class="mc-sub">${spec.city} · ${spec.location}</div>`;
   btn.addEventListener('click', () => loadModel(spec));
   listEl.appendChild(btn);
+  modelCards.push({
+    spec,
+    btn,
+    haystack: normSearch(`${spec.name} ${spec.city} ${spec.location} ${spec.description}`),
+  });
+}
+
+const emptyEl = document.createElement('div');
+emptyEl.className = 'model-empty';
+emptyEl.textContent = 'Sin resultados';
+emptyEl.style.display = 'none';
+listEl.appendChild(emptyEl);
+
+const searchEl = document.getElementById('model-search') as HTMLInputElement | null;
+if (searchEl) {
+  const applyFilter = () => {
+    const q = normSearch(searchEl.value.trim());
+    let visible = 0;
+    for (const item of modelCards) {
+      const match = !q || item.haystack.includes(q);
+      item.btn.style.display = match ? '' : 'none';
+      if (match) visible++;
+    }
+    emptyEl.style.display = visible === 0 ? '' : 'none';
+  };
+  searchEl.addEventListener('input', applyFilter);
+  searchEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      const q = normSearch(searchEl.value.trim());
+      const first = modelCards.find((item) => !q || item.haystack.includes(q));
+      if (first) loadModel(first.spec);
+    } else if (e.key === 'Escape') {
+      searchEl.value = '';
+      applyFilter();
+      searchEl.blur();
+    }
+  });
 }
 
 // Lighting presets

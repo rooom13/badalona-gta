@@ -215,9 +215,9 @@ export function createSharedCityMaterials(): SharedCityMaterials {
       metalness: 0.02,
     }),
     speedBump: new THREE.MeshStandardMaterial({
-      map: createSpeedBumpTexture(),
-      roughness: 0.72,
-      metalness: 0.08,
+      color: '#eab308',
+      roughness: 0.52,
+      metalness: 0.05,
     }),
     highwaySignBlue: new THREE.MeshStandardMaterial({
       color: '#0055a5',

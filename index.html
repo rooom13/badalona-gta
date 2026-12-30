@@ -96,48 +96,7 @@
             <button id="btn-mobile-menu" class="mobile-menu-toggle" title="Mostrar/ocultar opciones">☰ Opciones</button>
           </div>
           <div class="toolbar">
-            <div class="icon-select-wrap" title="Teletransportar a lugar icónico del Barcelonès Nord">
-              <span class="icon-select-glyph">📍</span>
-              <select id="teleport-select" aria-label="Teletransportar a lugar icónico">
-                <option value="marti_pujol_dalt">📍 Pompeu Fabra · Martí Pujol (al mar)</option>
-                <option value="badalona_centre">🏛️ Ajuntament · Plaça de la Vila</option>
-                <option value="estacio_badalona">🚆 Estació de Badalona (Renfe R1)</option>
-                <option value="conservatori_badalona">🎵 Conservatori de Música</option>
-                <option value="escola_ventos_mir">🏫 Grup Escolar Ventós Mir</option>
-                <option value="santa_maria_badalona">⛪ Església de Santa Maria</option>
-                <option value="pont_petroli">🐒 Pont del Petroli & Anís del Mono</option>
-                <option value="port_badalona">🗼 Port de Badalona · Far de Capitania</option>
-                <option value="olimpic_c31">🏀 Palau Olímpic / C-31 Gorg</option>
-                <option value="ca_larnus_b20">⛰️ Ca l'Arnús / Dalt la Vila</option>
-                <option value="tres_xemeneies">🏭 Les Tres Xemeneies (Sant Adrià)</option>
-                <option value="sant_adria_besos">🌉 Sant Adrià · Pont del Besòs</option>
-                <option value="santa_coloma_centre">🏙️ Santa Coloma de Gramenet</option>
-                <option value="can_zam_b20">🛣️ Can Zam / B-20 Ronda de Dalt</option>
-                <option value="montgat_tunel">🚆 Estació & Túnel de Montgat</option>
-                <option value="sant_josep">⛪ Església de Sant Josep</option>
-                <option value="piscina_municipal">🏊 Piscina Municipal Mireia Belmonte</option>
-                <option value="la_llauna">🏫 Institut La Llauna</option>
-                <option value="maristes">🎓 Col·legi Maristes Champagnat</option>
-                <option value="fabrica_anis_mono">🏭 Fàbrica d'Anís del Mono</option>
-                <option value="museu_badalona">🏛️ Museu de Badalona (Baetulo)</option>
-                <option value="can_casacuberta">📚 Biblioteca Can Casacuberta</option>
-                <option value="mercat_maignon">🛒 Mercat Maignon</option>
-                <option value="escorxador">🕰️ Antic Escorxador Municipal</option>
-                <option value="caci">🧱 Fàbrica CACI</option>
-                <option value="magic_badalona">🌐 Màgic Badalona</option>
-                <option value="maristes_plana">🎓 Maristes Champagnat (La Plana)</option>
-                <option value="mercat_maignon_nou">🛍️ Nou Mercat Maignon (Azul)</option>
-                <option value="can_ruti">🏥 Hospital de Can Ruti</option>
-                <option value="casa_enric_pavillard">🏛️ Casa Enric Pavillard</option>
-                <option value="el_circol">🎭 El Círcol de Badalona</option>
-                <option value="teatre_zorrilla">🎬 Teatre Zorrilla</option>
-                <option value="cases_modernistes_rambla">🏘️ Cases Modernistes Rambla / c/ de Mar</option>
-                <option value="sant_jeroni_murtra">⛪ Monestir Sant Jeroni de la Murtra</option>
-                <option value="castell_godmar">🏰 Castell de Godmar</option>
-                <option value="can_canyado">🏡 Masia de Can Canyadó</option>
-                <option value="can_miravitges">🏡 Masia de Can Miravitges</option>
-              </select>
-            </div>
+            <button id="btn-teleport" class="icon-btn" title="Buscar y teletransportar a lugar icónico">📍</button>
             <div class="icon-select-wrap" title="Cambiar vehículo (B / V)">
               <span class="icon-select-glyph">🚗</span>
               <select id="vehicle-select" aria-label="Cambiar vehículo">
@@ -156,6 +115,10 @@
             <button id="btn-settings" title="Ajustes gráficos y rendimiento">⚙️</button>
             <button id="btn-fullscreen" title="Pantalla completa">⛶</button>
             <button id="btn-help" title="Mostrar controles (H / ?)">?</button>
+          </div>
+          <div id="teleport-panel" class="teleport-panel hidden" role="dialog" aria-label="Buscar punto de interés">
+            <input id="teleport-search" class="teleport-search" type="search" placeholder="🔍 Buscar lugar o punto de interés..." autocomplete="off" />
+            <div id="teleport-list" class="teleport-list"></div>
           </div>
           <div class="fps-badge" id="hud-fps">60 FPS</div>
           <div class="perf-metrics-box hidden" id="perf-metrics-box">
