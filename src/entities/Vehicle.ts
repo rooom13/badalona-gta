@@ -1,10 +1,11 @@
 import * as THREE from 'three';
 import { ElevationService } from '../world/ElevationService';
 import { SpatialGrid } from '../world/SpatialGrid';
+import type { SurfaceType } from '../world/builders/RoadBuilder';
 import { buildCarMesh } from './vehicles/CarMeshBuilder';
 import { buildMotoMesh } from './vehicles/MotoMeshBuilder';
 
-export type VehiclePreset = 'supercar' | 'moto' | 'taxi' | 'suv';
+export type VehiclePreset = 'supercar' | 'moto' | 'taxi' | 'suv' | 'electric';
 export type HeadlightMode = 0 | 1 | 2; // 0 = Off, 1 = Low beam (Normales), 2 = Low + High beam (Largas)
 
 export interface VehicleInput {
@@ -22,6 +23,7 @@ export class Vehicle {
   public readonly name: string;
   public readonly preset: VehiclePreset;
   public readonly isMoto: boolean;
+  public readonly isElectric: boolean;
   public readonly root = new THREE.Group();
   readonly bodyTiltGroup = new THREE.Group();
   public occupied = false;
@@ -85,6 +87,7 @@ export class Vehicle {
   heaveOffset = 0;
   heaveVel = 0;
   prevGroundY = 0;
+  prevWheelHeights: [number, number, number, number] = [0, 0, 0, 0];
   pitchAngle = 0;
   pitchVel = 0;
   rollAngle = 0;
@@ -136,6 +139,7 @@ export class Vehicle {
   constructor(preset: VehiclePreset, colorHex?: string) {
     this.preset = preset;
     this.isMoto = preset === 'moto';
+    this.isElectric = preset === 'electric';
     if (preset === 'moto') {
       this.name = 'Badalona Moto 1000RR';
       this.maxSpeed = 111.15; // 400 km/h top speed in 6th gear!
@@ -143,6 +147,13 @@ export class Vehicle {
       this.brakeForce = 15.8;
       this.baseGrip = 22.0;
       this.rollStiffness = 62;
+    } else if (preset === 'electric') {
+      this.name = 'Badalona EV Sport';
+      this.maxSpeed = 55.56; // 200 km/h max in Sport!
+      this.accel = 42.0; // Instant high electric torque
+      this.brakeForce = 14.2;
+      this.baseGrip = 19.0;
+      this.rollStiffness = 46;
     } else if (preset === 'supercar') {
       this.name = 'Badalona GT Supercar';
       this.maxSpeed = 62.0; // ~223 km/h top speed!
@@ -252,6 +263,7 @@ export class Vehicle {
   }
 
   private triggerBackfire(doublePop = false) {
+    if (this.isElectric) return;
     this.backfireTimer = doublePop ? 0.2 : 0.14;
     this.backfireEvent = doublePop ? 'double' : 'single';
   }
@@ -353,6 +365,7 @@ export class Vehicle {
     const groundY = elevation.getHeight(this.position.x, this.position.z) + 0.55;
     this.position.y = Math.max(this.position.y + 0.6, groundY + 0.35);
     this.prevGroundY = this.position.y;
+    this.prevWheelHeights.fill(this.position.y);
     this.flipped = false;
     this.tumbling = false;
     this.airborne = false;
@@ -381,6 +394,7 @@ export class Vehicle {
     const startY = elevation.getHeight(x, z) + 0.50;
     this.position.set(x, startY, z);
     this.prevGroundY = startY;
+    this.prevWheelHeights.fill(startY);
     this.heading = heading;
     this.velX = 0;
     this.velZ = 0;
@@ -407,9 +421,52 @@ export class Vehicle {
     input: VehicleInput,
     elevation: ElevationService,
     collider: SpatialGrid,
-    surfaceSampler?: SurfaceHeightSampler
+    surfaceSampler?: SurfaceHeightSampler,
+    surface: SurfaceType = 'asphalt'
   ) {
     const clampedDt = Math.min(dt, 0.05);
+
+    // Surface-dependent tire grip, traction, braking, and rolling resistance
+    const surfGripMult =
+      surface === 'asphalt'
+        ? 1.0
+        : surface === 'cobble'
+          ? 0.84
+          : surface === 'wood'
+            ? 0.76
+            : this.preset === 'suv'
+              ? 0.80
+              : 0.58; // gravel / dirt
+    const surfAccelMult =
+      surface === 'asphalt'
+        ? 1.0
+        : surface === 'cobble'
+          ? 0.90
+          : surface === 'wood'
+            ? 0.84
+            : this.preset === 'suv'
+              ? 0.88
+              : 0.76;
+    const surfBrakeMult =
+      surface === 'asphalt'
+        ? 1.0
+        : surface === 'cobble'
+          ? 0.88
+          : surface === 'wood'
+            ? 0.82
+            : this.preset === 'suv'
+              ? 0.84
+              : 0.72;
+    const surfRollExtra =
+      surface === 'asphalt'
+        ? 0.0
+        : surface === 'cobble'
+          ? 0.03
+          : surface === 'wood'
+            ? 0.02
+            : this.preset === 'suv'
+              ? 0.08
+              : 0.14;
 
     // Local forward (-Z) and right (+X) unit vectors in world XZ
     const fx = -Math.sin(this.heading);
@@ -437,9 +494,11 @@ export class Vehicle {
     const effMaxSpeed = turboOn
       ? this.preset === 'moto'
         ? 111.2 // 400 km/h hypersport ceiling in 6th gear!
-        : this.preset === 'supercar'
-          ? 84.2 // ~303 km/h double-W Turbo in Sport!
-          : this.maxSpeed * 1.35
+        : this.preset === 'electric'
+          ? 55.56 // Capped at 200 km/h even with turbo in Sport!
+          : this.preset === 'supercar'
+            ? 84.2 // ~303 km/h double-W Turbo in Sport!
+            : this.maxSpeed * 1.35
       : modeMaxSpeed;
 
     // Speed-sensitive steering angle (responsive at low speed, rock-solid planted at 400 km/h)
@@ -480,7 +539,14 @@ export class Vehicle {
             : 0.72;
 
     // Automatic transmission: W = forward (1..6), S = brake when moving forward / reverse (R) when stopped or reversing!
-    if (this.autoTransmission) {
+    // Electric vehicle uses single-speed direct drive (no gear shifts).
+    if (this.isElectric) {
+      if (input.brake > 0.1 && vForward <= 0.6 && input.throttle < 0.1) {
+        this.gearNum = -1;
+      } else if (input.throttle > 0.1 && vForward >= -0.6) {
+        this.gearNum = 1;
+      }
+    } else if (this.autoTransmission) {
       if (input.brake > 0.1 && vForward <= 0.6 && input.throttle < 0.1) {
         this.gearNum = -1;
       } else if (input.throttle > 0.1 && vForward >= -0.6) {
@@ -526,8 +592,11 @@ export class Vehicle {
     }
     this.wasThrottling = input.throttle > 0.2;
 
-    const currentGearMax =
-      this.gearNum >= 1
+    const currentGearMax = this.isElectric
+      ? this.gearNum >= 1
+        ? effMaxSpeed
+        : 0
+      : this.gearNum >= 1
         ? Math.min(
             effMaxSpeed,
             gearTable[this.gearNum] * gearScale * (turboOn && !this.isMoto ? 1.05 : 1.0)
@@ -548,7 +617,7 @@ export class Vehicle {
             : 3.0
           : gearTable[this.gearNum] * gearScale * 0.16;
 
-    if (this.autoTransmission) {
+    if (this.autoTransmission || this.isElectric) {
       if (this.stalled) {
         this.stalled = false;
         this.stallTimer = 0;
@@ -631,13 +700,22 @@ export class Vehicle {
             this.isMoto && gearSpeedFrac > 0.93
               ? Math.max(0, (1.0 - gearSpeedFrac) / 0.07)
               : 1.0;
-          const gearTorque = torqueTable[this.gearNum];
+          const gearTorque = this.isElectric
+            ? 1.18 - 0.28 * gearSpeedFrac
+            : torqueTable[this.gearNum];
+          // Natural power curve fade at high road speeds so flat-ground top speed comes from aero/power equilibrium
+          // and climbing hills noticeably slows high-speed acceleration instead of hitting a flat 200 km/h wall!
+          const highSpeedFade = this.isMoto
+            ? 1.0
+            : Math.max(0.32, 1.0 - Math.max(0, vForward - 22) * 0.0095);
           const turboMult = turboOn ? (this.isMoto ? 1.45 : 1.58) : 1.0;
           longAccel +=
             input.throttle *
             this.accel *
             modeAccelMult *
+            surfAccelMult *
             gearTorque *
+            highSpeedFade *
             lugPenalty *
             topChoke *
             turboMult *
@@ -666,7 +744,7 @@ export class Vehicle {
     }
 
     // Progressive brake pedal modulation (0..1 over ~0.18s) so braking feels smooth & realistic instead of abrupt!
-    const effBrakeForce = this.sportMode ? this.brakeForce : Math.min(this.brakeForce, 11.0);
+    const effBrakeForce = (this.sportMode ? this.brakeForce : Math.min(this.brakeForce, 11.0)) * surfBrakeMult;
     if (input.brake > 0) {
       this.brakeRamp = Math.min(1, this.brakeRamp + clampedDt * 5.5);
       const progBrake = input.brake * (0.35 + 0.65 * this.brakeRamp);
@@ -707,19 +785,20 @@ export class Vehicle {
       longAccel -= Math.sign(vForward) * Math.min(Math.abs(vForward) * 4.5, 11.5);
     }
 
-    // Rolling resistance + quadratic aerodynamic drag (calibrated on Moto so 6th gear pulls all the way to 400 km/h!)
+    // Rolling resistance + quadratic aerodynamic drag (calibrated so top speed is aero/grade-limited, not a hard wall)
     const dragCoeff = this.isMoto
       ? turboOn
         ? 0.00062
         : 0.00086
       : turboOn
-        ? 0.0014
-        : 0.0024;
-    const rollDrag = this.airborne ? 0.03 : this.isMoto ? 0.042 : 0.12;
+        ? 0.0016
+        : 0.0029;
+    const rollDrag = (this.airborne ? 0.03 : this.isMoto ? 0.042 : 0.13) + (this.airborne ? 0 : surfRollExtra);
     const aeroDrag = vForward * rollDrag + vForward * Math.abs(vForward) * dragCoeff;
     vForward += (longAccel - aeroDrag) * clampedDt;
     const minRevSpeed = this.isMoto && this.gearNum >= 1 ? -4.5 : -16;
-    vForward = THREE.MathUtils.clamp(vForward, minRevSpeed, effMaxSpeed);
+    const hardCap = this.isMoto ? effMaxSpeed : effMaxSpeed * 1.18;
+    vForward = THREE.MathUtils.clamp(vForward, minRevSpeed, hardCap);
 
     // Hard mechanical gear ceiling on the motorcycle: holding W in 1st (18 km/h) or any gear NEVER creeps faster unless you upshift!
     if (this.isMoto && !this.airborne && this.gearNum >= 1 && input.throttle > 0.05 && vForward > currentGearMax) {
@@ -769,8 +848,8 @@ export class Vehicle {
     const latGrip = this.airborne
       ? 0.2
       : effHandbrake
-        ? 1.55
-        : this.baseGrip * (1.0 - speedRatio * 0.12) * (1.0 + aeroDownforceG / 14.0);
+        ? 1.55 * surfGripMult
+        : this.baseGrip * surfGripMult * (1.0 - speedRatio * 0.12) * (1.0 + aeroDownforceG / 14.0);
     newLateral *= Math.exp(-latGrip * clampedDt);
 
     if (!this.airborne && effHandbrake && Math.abs(newForward) > 6 && Math.abs(input.steer) > 0.1) {
@@ -896,6 +975,7 @@ export class Vehicle {
 
     // === 4-WHEEL SPRING-DAMPER SUSPENSION + 3D BRIDGES, UNDERGROUND TUNNELS & CURB PHYSICS ===
     const wheelHeights: number[] = [0, 0, 0, 0];
+    const wheelRiseVel: number[] = [0, 0, 0, 0];
     let avgWheelGround = 0;
     for (let i = 0; i < 4; i++) {
       const [lx, lz] = this.wheelLocalCoords[i];
@@ -905,6 +985,9 @@ export class Vehicle {
         ? surfaceSampler(wx, wz, this.position.y)
         : elevation.getHeight(wx, wz) + 0.50;
       wheelHeights[i] = gh;
+      const rawRise = clampedDt > 1e-4 ? (gh - this.prevWheelHeights[i]) / clampedDt : 0;
+      wheelRiseVel[i] = THREE.MathUtils.clamp(rawRise, -6, 6);
+      this.prevWheelHeights[i] = gh;
       avgWheelGround += gh;
     }
     avgWheelGround *= 0.25;
@@ -931,7 +1014,14 @@ export class Vehicle {
         // Realistic landing suspension compression & damped shock rebound
         if (impactSpeed > 1.4) {
           this.heaveOffset = -Math.min(0.26, impactSpeed * 0.036);
-          this.pitchVel -= Math.min(1.4, impactSpeed * 0.14);
+          if (!this.isMoto) {
+            const normPitchLand =
+              (((this.pitchAngle + Math.PI) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
+            this.pitchAngle = normPitchLand;
+            this.pitchVel -= Math.min(1.4, impactSpeed * 0.14);
+          } else {
+            this.pitchVel -= Math.min(1.4, impactSpeed * 0.14);
+          }
           this.heaveVel = Math.min(1.8, impactSpeed * 0.16);
         } else {
           this.heaveVel = 0;
@@ -943,9 +1033,36 @@ export class Vehicle {
       const predictedY = this.position.y + this.heaveVel * clampedDt - 0.5 * holdG * clampedDt * clampedDt;
       const clearance = predictedY - targetY;
 
-      if (clearance > 0.09 && (this.heaveVel > 0.6 || Math.abs(this.speed) > 16)) {
-        // LAUNCH! Vehicle leaves the ground preserving its real upward ramp velocity!
+      if (clearance > 0.14 && (this.heaveVel > 0.9 || Math.abs(this.speed) > 18)) {
+        // LAUNCH! Vehicle leaves the ground preserving its real upward ramp velocity & asymmetric wheel torque!
         this.airborne = true;
+        if (!this.isMoto) {
+          const leftAvg = (wheelHeights[0] + wheelHeights[2]) * 0.5;
+          const rightAvg = (wheelHeights[1] + wheelHeights[3]) * 0.5;
+          const frontAvg = (wheelHeights[0] + wheelHeights[1]) * 0.5;
+          const rearAvg = (wheelHeights[2] + wheelHeights[3]) * 0.5;
+          const leftRise = (wheelRiseVel[0] + wheelRiseVel[2]) * 0.5;
+          const rightRise = (wheelRiseVel[1] + wheelRiseVel[3]) * 0.5;
+          const frontRise = (wheelRiseVel[0] + wheelRiseVel[1]) * 0.5;
+          const rearRise = (wheelRiseVel[2] + wheelRiseVel[3]) * 0.5;
+
+          const sideDelta = rightAvg - leftAvg;
+          const effSideDelta = Math.abs(sideDelta) > 0.14 ? sideDelta - Math.sign(sideDelta) * 0.14 : 0;
+          const sideRiseDelta = rightRise - leftRise;
+          const effSideRise = Math.abs(sideRiseDelta) > 0.8 ? sideRiseDelta - Math.sign(sideRiseDelta) * 0.8 : 0;
+          this.rollVel += THREE.MathUtils.clamp(effSideDelta * 1.35 + effSideRise * 0.14, -2.6, 2.6);
+
+          const frontRearDelta = frontAvg - rearAvg;
+          const effFrontRearDelta =
+            Math.abs(frontRearDelta) > 0.18 ? frontRearDelta - Math.sign(frontRearDelta) * 0.18 : 0;
+          const frontRearRiseDelta = frontRise - rearRise;
+          const effFrontRearRise =
+            Math.abs(frontRearRiseDelta) > 0.8 ? frontRearRiseDelta - Math.sign(frontRearRiseDelta) * 0.8 : 0;
+          this.pitchVel += THREE.MathUtils.clamp(effFrontRearDelta * 1.1 + effFrontRearRise * 0.11, -2.2, 2.2);
+
+          const diagYaw = ((wheelRiseVel[0] - wheelRiseVel[1]) - (wheelRiseVel[2] - wheelRiseVel[3])) * 0.03;
+          this.yawRate += THREE.MathUtils.clamp(diagYaw, -0.75, 0.75);
+        }
         this.heaveVel -= GRAVITY * clampedDt;
         this.position.y += this.heaveVel * clampedDt;
       } else {
@@ -1034,6 +1151,13 @@ export class Vehicle {
           }
         }
       }
+    } else if (this.airborne && !this.flipped) {
+      // Mid-air conservation of angular momentum with weighted aerodynamic damping
+      this.rollVel *= Math.exp(-1.05 * clampedDt);
+      this.rollAngle =
+        (((this.rollAngle + this.rollVel * clampedDt + Math.PI) % (Math.PI * 2)) + Math.PI * 2) %
+          (Math.PI * 2) -
+        Math.PI;
     } else {
       const tippingAngle = this.preset === 'suv' ? 0.56 : 0.68; // ~32 deg (SUV) / ~39 deg (Supercar)
       if (absRoll < tippingAngle && !this.flipped) {
@@ -1098,13 +1222,28 @@ export class Vehicle {
         targetPitch = THREE.MathUtils.clamp(longAccel * 0.0038 + curbPitchTarget, -0.24, 0.24);
       }
     }
-    const pitchStiff = this.isMoto ? 34 : 42;
-    const pitchForce = (targetPitch - this.pitchAngle) * pitchStiff - this.pitchVel * 7.6;
-    this.pitchVel += pitchForce * clampedDt;
-    this.pitchAngle += this.pitchVel * clampedDt;
+    if (this.airborne && !this.isMoto && !this.flipped) {
+      // Mid-air conservation of angular momentum for pitch with weighted aerodynamic damping
+      this.pitchVel *= Math.exp(-1.15 * clampedDt);
+      this.pitchAngle =
+        (((this.pitchAngle + this.pitchVel * clampedDt + Math.PI) % (Math.PI * 2)) + Math.PI * 2) %
+          (Math.PI * 2) -
+        Math.PI;
+    } else {
+      const pitchStiff = this.isMoto ? 34 : 42;
+      const pitchForce = (targetPitch - this.pitchAngle) * pitchStiff - this.pitchVel * 7.6;
+      this.pitchVel += pitchForce * clampedDt;
+      this.pitchAngle += this.pitchVel * clampedDt;
+    }
 
     // Realistic 850..8200 RPM calculation per engaged manual gear (drops to 0 when stalled!)
-    if (this.stalled) {
+    if (this.isElectric) {
+      this.gear = this.gearNum === -1 ? 'R' : this.gearNum === 0 ? 'N' : 'D';
+      const evFrac = THREE.MathUtils.clamp(Math.abs(this.speed) / Math.max(1, effMaxSpeed), 0, 1);
+      const targetRpm = this.gearNum === 0 ? 0.04 : 0.06 + evFrac * 0.92;
+      this.rpm = THREE.MathUtils.lerp(this.rpm, targetRpm, Math.min(1, clampedDt * 18));
+      this.rpmValue = Math.round(evFrac * 16000);
+    } else if (this.stalled) {
       this.gear = this.gearNum === -1 ? 'R' : this.gearNum === 0 ? 'N' : String(this.gearNum);
       this.rpm = THREE.MathUtils.lerp(this.rpm, 0, Math.min(1, clampedDt * 14));
       this.rpmValue = this.rpm < 0.02 ? 0 : Math.round(this.rpm * (this.isMoto ? 6000 : 4000));
@@ -1146,10 +1285,10 @@ export class Vehicle {
         : Math.round(Math.max(0, 850 + (this.rpm - 0.11) * (7350 / 0.89)));
     }
 
-    // Flickering blue nitro exhaust flames during double-W turbo!
+    // Flickering blue nitro exhaust flames during double-W turbo (none on EV!)
     for (const flame of this.nitroFlames) {
-      flame.visible = turboOn;
-      if (turboOn) {
+      flame.visible = turboOn && !this.isElectric;
+      if (flame.visible) {
         const flicker = 0.8 + Math.random() * 0.55;
         flame.scale.set(1, 1, flicker);
       }
@@ -1251,7 +1390,11 @@ export class Vehicle {
   ) {
     this.root.position.copy(this.position);
 
-    elevation.getNormal(this.position.x, this.position.z, this.tmpUp);
+    if (this.airborne) {
+      this.tmpUp.set(0, 1, 0);
+    } else {
+      elevation.getNormal(this.position.x, this.position.z, this.tmpUp);
+    }
     this.tmpForward.set(-Math.sin(this.heading), 0, -Math.cos(this.heading));
     this.tmpRight.crossVectors(this.tmpForward, this.tmpUp).normalize();
     this.tmpForward.crossVectors(this.tmpUp, this.tmpRight).normalize();
@@ -1262,7 +1405,7 @@ export class Vehicle {
       this.tmpNormal.copy(this.tmpForward).negate()
     );
     this.targetQuat.setFromRotationMatrix(this.tmpMat);
-    this.root.quaternion.slerp(this.targetQuat, Math.min(1, dt * 14));
+    this.root.quaternion.slerp(this.targetQuat, Math.min(1, dt * (this.airborne ? 4 : 14)));
 
     if (this.isMoto) {
       // Motorcycle leans cleanly around its rounded single-track tire crown; during a wheelie (pitch > 0)
@@ -1276,8 +1419,10 @@ export class Vehicle {
       this.bodyTiltGroup.rotation.x = pitch;
       this.bodyTiltGroup.rotation.z = roll;
     } else {
-      // Lift body proportionally to |sin(roll)| so 4-wheel car pivots around outer tires / roof instead of clipping asphalt!
-      const pivotLift = Math.abs(Math.sin(roll)) * 0.42 + (Math.cos(roll) < 0 ? (1 - Math.cos(roll)) * 0.28 : 0);
+      // Lift body proportionally to |sin(roll)| when grounded so 4-wheel car pivots around outer tires/roof; in mid-air rotate around COM!
+      const pivotLift = this.airborne
+        ? 0
+        : Math.abs(Math.sin(roll)) * 0.42 + (Math.cos(roll) < 0 ? (1 - Math.cos(roll)) * 0.28 : 0);
       this.bodyTiltGroup.position.y = this.heaveOffset + pivotLift;
       this.bodyTiltGroup.rotation.x = pitch;
       this.bodyTiltGroup.rotation.z = roll;

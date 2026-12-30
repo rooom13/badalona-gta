@@ -65,6 +65,8 @@ export interface LandmarkModelSpec {
     suppressAnyVertex?: boolean;
     /** Optional ground-level [width, depth] collider override (avoids overhanging balconies/eaves) */
     colliderSize?: [number, number];
+    /** Optional multi-box collider decomposition in local landmark space for L/U/complex volumes */
+    colliderBoxes?: { x: number; z: number; w: number; d: number; rotY?: number }[];
   };
 }
 
@@ -610,7 +612,21 @@ export const BADALONA_MODEL_SPECS: LandmarkModelSpec[] = [
       },
     ],
     build: batched(createMagicBadalona),
-    placement: { x: -312.0, z: 72.0, rotY: -2.896, suppressRadius: 65.0, suppressAnyVertex: true },
+    placement: {
+      x: -312.0,
+      z: 72.0,
+      rotY: -2.896,
+      suppressRadius: 65.0,
+      suppressAnyVertex: true,
+      colliderBoxes: [
+        { x: -116.26, z: 38.29, w: 102.5, d: 63.4, rotY: 0.6964 },
+        { x: -53.76, z: -7.78, w: 52.5, d: 72.9, rotY: 0.6964 },
+        { x: -7.63, z: -27.44, w: 43.5, d: 101.9, rotY: 0.6964 },
+        { x: 51.87, z: -8.11, w: 38.0, d: 138.1, rotY: 0.6964 },
+        { x: 71.44, z: -119.95, w: 80.5, d: 61.0, rotY: 0.6964 },
+        { x: 22.32, z: -96.22, w: 26.3, d: 34.8, rotY: 0.6964 },
+      ],
+    },
   },
   {
     id: 'can_ruti',
@@ -986,6 +1002,28 @@ export function buildBadalonaLandmarks(
     // Register solid collision footprint in world XZ
     if (spec.id === 'anis_del_mono') {
       collider.addCircle(x, z, 1.4, chunkKey);
+    } else if (spec.placement.colliderBoxes && spec.placement.colliderBoxes.length > 0) {
+      const cosR = Math.cos(rotY);
+      const sinR = Math.sin(rotY);
+      for (const box of spec.placement.colliderBoxes) {
+        const hw = box.w * 0.5;
+        const hd = box.d * 0.5;
+        const bRot = box.rotY ?? 0;
+        const cosB = Math.cos(bRot);
+        const sinB = Math.sin(bRot);
+        const boxCorners: [number, number][] = [
+          [-hw, -hd],
+          [hw, -hd],
+          [hw, hd],
+          [-hw, hd],
+        ];
+        const worldPts: [number, number][] = boxCorners.map(([bx, bz]) => {
+          const lx = box.x + bx * cosB + bz * sinB;
+          const lz = box.z - bx * sinB + bz * cosB;
+          return [x + lx * cosR + lz * sinR, z - lx * sinR + lz * cosR];
+        });
+        collider.addBuilding(worldPts, chunkKey);
+      }
     } else if (spec.placement.colliderSize || !localBox.isEmpty()) {
       const cosR = Math.cos(rotY);
       const sinR = Math.sin(rotY);

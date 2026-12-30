@@ -5,17 +5,18 @@ export function buildCarMesh(this: Vehicle, preset: VehiclePreset, customColor?:
   const isSuv = preset === 'suv';
   const isTaxi = preset === 'taxi';
   const isSuper = preset === 'supercar';
+  const isElectric = preset === 'electric';
 
   // True compact European city-car proportions so the car fits cleanly inside Badalona's narrow lanes!
   const bodyW = isSuv ? 1.66 : isTaxi ? 1.56 : 1.62;
-  const bodyL = isSuper ? 3.85 : isSuv ? 3.8 : 3.68;
-  const bodyH = isSuper ? 0.38 : isSuv ? 0.58 : 0.44;
-  const cabinH = isSuper ? 0.34 : isSuv ? 0.52 : 0.44;
+  const bodyL = isSuper ? 3.85 : isElectric ? 3.78 : isSuv ? 3.8 : 3.68;
+  const bodyH = isSuper ? 0.38 : isElectric ? 0.41 : isSuv ? 0.58 : 0.44;
+  const cabinH = isSuper ? 0.34 : isElectric ? 0.37 : isSuv ? 0.52 : 0.44;
   this.wheelRadius = isSuv ? 0.34 : 0.29;
   const wheelR = this.wheelRadius;
 
   const mainColor =
-    customColor || (isSuper ? '#dc2626' : isTaxi ? '#111827' : '#2563eb');
+    customColor || (isSuper ? '#dc2626' : isElectric ? '#06b6d4' : isTaxi ? '#111827' : '#2563eb');
 
   // Showroom automotive clearcoat paint & glossy reflective tinted glass
   const paintMat = new THREE.MeshPhysicalMaterial({

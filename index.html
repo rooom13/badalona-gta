@@ -70,6 +70,12 @@
           <div id="loading-tip" class="loading-tip">
             🏖️ El Pont del Petroli se adentra 250 m en el mar frente a la playa de Badalona.
           </div>
+          <div class="loading-presets" id="loading-presets" aria-label="Calidad gráfica">
+            <button type="button" class="loading-preset-btn" data-preset="chusta">🥔 Chusta</button>
+            <button type="button" class="loading-preset-btn" data-preset="mobile">📱 Móvil</button>
+            <button type="button" class="loading-preset-btn" data-preset="balanced">⚖️ Nítido</button>
+            <button type="button" class="loading-preset-btn" data-preset="ultra">✨ Ultra</button>
+          </div>
         </div>
       </div>
 
@@ -101,8 +107,10 @@
               <span class="icon-select-glyph">🚗</span>
               <select id="vehicle-select" aria-label="Cambiar vehículo">
                 <option value="car">🚗 Coche GT</option>
+                <option value="electric">⚡ Coche Eléctrico</option>
                 <option value="moto">🏍️ Moto 1000RR</option>
                 <option value="drone">🚁 Dron libre</option>
+                <option value="foot">🚶 A pie (Persona)</option>
               </select>
             </div>
             <button id="btn-time" title="Cambiar hora del día (T)">☀️ Día</button>

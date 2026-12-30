@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import type { OSMRoad, WorldChunkData } from '../../types';
+
+export type SurfaceType = 'asphalt' | 'cobble' | 'wood' | 'gravel';
 import { ElevationService } from '../ElevationService';
 import { SpatialGrid } from '../SpatialGrid';
 import type { SharedCityMaterials } from '../SharedMaterials';
@@ -1663,28 +1665,37 @@ export function buildRoads(
     }
   }
 
-  const addMesh = (buf: MeshBuf, mat: THREE.Material, cast = false, drivable = false) => {
+  const addMesh = (
+    buf: MeshBuf,
+    mat: THREE.Material,
+    cast = false,
+    drivable = false,
+    surfaceType: SurfaceType = 'asphalt'
+  ) => {
     if (buf.pos.length === 0) return;
     const m = new THREE.Mesh(bufToGeo(buf), mat);
     m.castShadow = cast;
     m.receiveShadow = true;
+    if (drivable) {
+      m.userData.surfaceType = surfaceType;
+      drivableSurfaces.push(m);
+    }
     group.add(m);
-    if (drivable) drivableSurfaces.push(m);
   };
 
   // Mark all actual road, sidewalk & pedestrian meshes as raycastable drivableSurfaces
   // so all 4 tires sit 100% flush on the EXACT rendered asphalt/sidewalk surface (never sinking on cross-slopes!)
-  addMesh(junctionUnderlayBuf, mats.asphaltPlain, false, true);
-  addMesh(asphaltBuf, mats.asphalt, false, true);
-  addMesh(asphaltOneWayBuf, mats.asphaltOneWay, false, true);
-  addMesh(asphaltMultiBuf, mats.asphaltMulti, false, true);
-  addMesh(panotBuf, mats.panot, false, true);
-  addMesh(sauloBuf, mats.saulo, false, true);
-  addMesh(cobbleBuf, mats.cobble, false, true);
-  addMesh(cycleBuf, mats.cycleway, false, true);
-  addMesh(concreteBuf, mats.concrete, false, true);
-  addMesh(woodBuf, mats.wood, false, true);
-  addMesh(sidewalkBuf, mats.sidewalk, false, true);
+  addMesh(junctionUnderlayBuf, mats.asphaltPlain, false, true, 'asphalt');
+  addMesh(asphaltBuf, mats.asphalt, false, true, 'asphalt');
+  addMesh(asphaltOneWayBuf, mats.asphaltOneWay, false, true, 'asphalt');
+  addMesh(asphaltMultiBuf, mats.asphaltMulti, false, true, 'asphalt');
+  addMesh(panotBuf, mats.panot, false, true, 'cobble');
+  addMesh(sauloBuf, mats.saulo, false, true, 'gravel');
+  addMesh(cobbleBuf, mats.cobble, false, true, 'cobble');
+  addMesh(cycleBuf, mats.cycleway, false, true, 'asphalt');
+  addMesh(concreteBuf, mats.concrete, false, true, 'cobble');
+  addMesh(woodBuf, mats.wood, false, true, 'wood');
+  addMesh(sidewalkBuf, mats.sidewalk, false, true, 'cobble');
   addMesh(curbBuf, mats.curb);
   addMesh(crosswalkBuf, mats.crosswalk);
   addMesh(structureBuf, mats.structure, true);
@@ -1693,12 +1704,14 @@ export function buildRoads(
     const bm = new THREE.Mesh(bufToGeo(bridgeDeckBuf), mats.asphaltMulti);
     bm.castShadow = true;
     bm.receiveShadow = true;
+    bm.userData.surfaceType = 'asphalt';
     group.add(bm);
     drivableSurfaces.push(bm);
   }
   if (tunnelFloorBuf.pos.length > 0) {
     const tm = new THREE.Mesh(bufToGeo(tunnelFloorBuf), mats.asphalt);
     tm.receiveShadow = true;
+    tm.userData.surfaceType = 'asphalt';
     group.add(tm);
     drivableSurfaces.push(tm);
   }

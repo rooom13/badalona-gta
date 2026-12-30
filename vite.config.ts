@@ -58,6 +58,25 @@ function icgcDiskCachePlugin(): Plugin {
         }
       });
 
+      // Client diagnostic log endpoint (prints phone/browser logs in dev terminal)
+      server.middlewares.use('/api/client-log', (req, res) => {
+        let body = '';
+        req.on('data', (c) => {
+          body += c;
+        });
+        req.on('end', () => {
+          const ts = new Date().toLocaleTimeString('en-GB', { hour12: false });
+          try {
+            const p = JSON.parse(body);
+            console.log(`[CLIENT-LOG ${ts}] [${p.tag}]`, p.detail);
+          } catch {
+            console.log(`[CLIENT-LOG ${ts}]`, body);
+          }
+          res.statusCode = 204;
+          res.end();
+        });
+      });
+
       // Rewrite /models -> /models.html in dev server
       server.middlewares.use((req, _res, next) => {
         if (req.url === '/models' || req.url === '/models/') {

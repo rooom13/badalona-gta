@@ -51,6 +51,7 @@ class BadalonaGame {
   private vehicles: Vehicle[] = [];
   private activeVehicle: Vehicle | null = null;
   private primaryCar!: Vehicle;
+  private electricCar!: Vehicle;
   private moto!: Vehicle;
   private player = new Player();
   private drone = new Drone();
@@ -99,6 +100,7 @@ class BadalonaGame {
     au?: boolean;
     cam?: CameraMode;
     hl?: HeadlightMode;
+    ds?: number;
   } | null = null;
   private particles!: ParticleSystem;
   private gfxSettings: GraphicsSettings = loadGraphicsSettings();
@@ -119,6 +121,56 @@ class BadalonaGame {
       antialias: true,
       powerPreference: 'high-performance',
     });
+
+    // Optional remote client logs to dev server (disabled by default; enable with ?logs=1)
+    const clientLogsEnabled =
+      import.meta.env.DEV &&
+      (new URLSearchParams(window.location.search).get('logs') === '1' ||
+        window.localStorage.getItem('badalona_client_logs') === '1');
+    if (clientLogsEnabled) {
+      const reportClientLog = (tag: string, detail: unknown) => {
+        try {
+          const msg = JSON.stringify({ tag, detail, ua: navigator.userAgent.slice(0, 80) });
+          if (navigator.sendBeacon) {
+            navigator.sendBeacon('/api/client-log', msg);
+          } else {
+            fetch('/api/client-log', { method: 'POST', body: msg, keepalive: true }).catch(() => {});
+          }
+        } catch {
+          // ignore
+        }
+      };
+      for (const level of ['log', 'warn', 'error'] as const) {
+        const orig = console[level].bind(console);
+        console[level] = (...args: unknown[]) => {
+          orig(...args);
+          const text = args
+            .map((a) => {
+              if (typeof a === 'string') return a;
+              try {
+                return JSON.stringify(a);
+              } catch {
+                return String(a);
+              }
+            })
+            .join(' ');
+          reportClientLog(`console.${level}`, text.slice(0, 600));
+        };
+      }
+      window.addEventListener('error', (ev) => {
+        reportClientLog('window.error', `${ev.message} (${ev.filename}:${ev.lineno})`);
+      });
+      window.addEventListener('unhandledrejection', (ev) => {
+        reportClientLog('unhandledrejection', String(ev.reason));
+      });
+      this.canvas.addEventListener('webglcontextlost', () => {
+        reportClientLog('webglcontextlost', {
+          chunks: this.chunks?.getLoadedChunkCount?.() ?? -1,
+          dpr: this.gfxSettings.pixelRatio,
+        });
+      });
+    }
+
     this.renderer.setPixelRatio(this.gfxSettings.pixelRatio);
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.shadowMap.enabled = this.gfxSettings.shadowQuality !== 'off';
@@ -141,6 +193,7 @@ class BadalonaGame {
     this.setupLighting();
     this.skyDome = new SkyDome();
     this.scene.add(this.skyDome.mesh);
+    this.initLoadingPresets();
     this.particles = new ParticleSystem(this.scene);
     this.mobile = new MobileControls({
       onShiftDown: () => {
@@ -173,6 +226,44 @@ class BadalonaGame {
     });
     this.setupEvents();
     this.bootstrap();
+  }
+
+  private initLoadingPresets() {
+    const btns = Array.from(document.querySelectorAll('.loading-preset-btn')) as HTMLButtonElement[];
+    if (btns.length === 0) return;
+
+    const currentPreset = (s: GraphicsSettings) =>
+      s.pixelRatio <= 0.85
+        ? 'chusta'
+        : s.drawDistance <= 1400
+          ? 'mobile'
+          : s.drawDistance <= 2300
+            ? 'balanced'
+            : 'ultra';
+
+    const syncActive = (preset: string) => {
+      for (const b of btns) {
+        b.classList.toggle('active', b.getAttribute('data-preset') === preset);
+      }
+    };
+    syncActive(currentPreset(this.gfxSettings));
+
+    for (const btn of btns) {
+      btn.addEventListener('click', () => {
+        const preset = btn.getAttribute('data-preset') as 'chusta' | 'mobile' | 'balanced' | 'ultra';
+        const next = getPresetSettings(preset);
+        syncActive(preset);
+        if (this.chunks) {
+          this.applyGraphicsSettings(next);
+        } else {
+          this.gfxSettings = next;
+          saveGraphicsSettings(next);
+          this.renderer.setPixelRatio(next.pixelRatio);
+          this.camera.far = next.drawDistance;
+          this.camera.updateProjectionMatrix();
+        }
+      });
+    }
   }
 
   private setupLighting() {
@@ -376,6 +467,12 @@ class BadalonaGame {
     this.scene.add(moto.root);
     this.moto = moto;
 
+    const electricCar = new Vehicle('electric', '#06b6d4');
+    electricCar.root.scale.setScalar(0.84);
+    electricCar.placeAt(snapped.x - rightX, snapped.z - rightZ, snapped.heading, this.elevation);
+    this.scene.add(electricCar.root);
+    this.electricCar = electricCar;
+
     const taxi = new Vehicle('taxi');
     taxi.placeAt(snapped.x + 8, snapped.z + 4, snapped.heading, this.elevation);
     this.scene.add(taxi.root);
@@ -389,7 +486,7 @@ class BadalonaGame {
     );
     this.scene.add(suv.root);
 
-    this.vehicles.push(supercar, moto, taxi, suv);
+    this.vehicles.push(supercar, moto, electricCar, taxi, suv);
     this.activeVehicle = supercar;
     this.inVehicle = true;
 
@@ -428,6 +525,7 @@ class BadalonaGame {
         cam:
           parsed.cam === 'cockpit' || parsed.cam === 'eagle' ? parsed.cam : ('chase' as CameraMode),
         hl: (parsed.hl === 1 || parsed.hl === 2 ? parsed.hl : 0) as HeadlightMode,
+        ds: typeof parsed.ds === 'number' ? THREE.MathUtils.clamp(parsed.ds, 0.015, 12.0) : undefined,
       };
     } catch {
       return null;
@@ -447,6 +545,9 @@ class BadalonaGame {
     if (st.cam) {
       this.cameraMode = st.cam;
       this.hud.setCameraLabel(st.cam);
+    }
+    if (typeof st.ds === 'number') {
+      this.drone.speedScale = st.ds;
     }
 
     if (st.m === 'drone') {
@@ -507,6 +608,7 @@ class BadalonaGame {
       au: Boolean(this.activeVehicle?.autoTransmission ?? true),
       cam: this.cameraMode,
       hl: this.activeVehicle?.headlightMode ?? 0,
+      ds: Math.round(this.drone.speedScale * 1000) / 1000,
     };
     if (this.inDrone) {
       payload.y = Math.round(this.drone.position.y * 10) / 10;
@@ -630,6 +732,21 @@ class BadalonaGame {
 
   private nightHeadlightsWanted = false;
 
+  private syncVehicleSelect() {
+    const vehicleSel = document.getElementById('vehicle-select') as HTMLSelectElement | null;
+    if (!vehicleSel) return;
+    const targetVal = this.inDrone
+      ? 'drone'
+      : !this.inVehicle
+        ? 'foot'
+        : this.activeVehicle?.isMoto
+          ? 'moto'
+          : this.activeVehicle?.isElectric
+            ? 'electric'
+            : 'car';
+    if (vehicleSel.value !== targetVal) vehicleSel.value = targetVal;
+  }
+
   private toggleDroneMode() {
     this.inDrone = !this.inDrone;
     if (this.inDrone) {
@@ -693,6 +810,7 @@ class BadalonaGame {
       }
       this.hasPrevCamTarget = false;
     }
+    this.syncVehicleSelect();
   }
 
   private toggleEnterExitVehicle() {
@@ -731,6 +849,7 @@ class BadalonaGame {
         this.orbitYawOffset = 0;
       }
     }
+    this.syncVehicleSelect();
   }
 
   /**
@@ -738,6 +857,11 @@ class BadalonaGame {
    * via the top-right '🏍️ Moto' button or 'B' key!
    */
   private toggleMoto() {
+    const switchingToCar = Boolean(!this.inDrone && this.inVehicle && this.activeVehicle?.isMoto);
+    this.switchToVehicle(switchingToCar ? this.primaryCar : this.moto);
+  }
+
+  private switchToVehicle(targetVehicle: Vehicle) {
     const wasInDrone = this.inDrone;
     if (this.inDrone) {
       this.inDrone = false;
@@ -755,17 +879,14 @@ class BadalonaGame {
         ? this.activeVehicle.heading
         : this.player.heading;
 
-    const switchingToCar = Boolean(!wasInDrone && this.inVehicle && this.activeVehicle?.isMoto);
-    const targetVehicle = switchingToCar ? this.primaryCar : this.moto;
-
-    // Park the previous vehicle cleanly 2.6m to the side when swapping directly between car & moto
+    // Park the previous vehicle cleanly to the side when swapping directly between vehicles
     if (!wasInDrone && this.inVehicle && this.activeVehicle && this.activeVehicle !== targetVehicle) {
       const prev = this.activeVehicle;
       prev.setOccupied(false);
       prev.velX = 0;
       prev.velZ = 0;
       prev.speed = 0;
-      const parkSide = switchingToCar ? -2.4 : 2.6;
+      const parkSide = targetVehicle.isMoto ? 2.6 : -2.4;
       const px = curPos.x + Math.cos(curHeading) * parkSide;
       const pz = curPos.z - Math.sin(curHeading) * parkSide;
       const safePark = this.chunks.collider.resolveCircle(px, pz, prev.isMoto ? 0.55 : 1.05);
@@ -796,6 +917,7 @@ class BadalonaGame {
     this.orbitDist = targetVehicle.isMoto ? 5.4 : 7.4;
     this.orbitYawOffset = 0;
     if (wasInDrone) this.hasPrevCamTarget = false;
+    this.syncVehicleSelect();
   }
 
   private findNearbyVehicle(): Vehicle | null {
@@ -1088,6 +1210,7 @@ class BadalonaGame {
       (e) => {
         if (this.inDrone) {
           this.drone.adjustSpeedScale(e.deltaY);
+          this.saveStateToUrl();
         } else {
           this.orbitDist = THREE.MathUtils.clamp(this.orbitDist + e.deltaY * 0.008, 3.5, 48);
         }
@@ -1097,17 +1220,26 @@ class BadalonaGame {
 
     this.initTeleportSearch();
     const vehicleSel = document.getElementById('vehicle-select') as HTMLSelectElement;
+    this.syncVehicleSelect();
     vehicleSel.addEventListener('change', () => {
       const val = vehicleSel.value;
       if (val === 'drone') {
         if (!this.inDrone) this.toggleDroneMode();
+      } else if (val === 'foot') {
+        if (this.inDrone) {
+          this.inVehicle = false;
+          this.toggleDroneMode();
+        } else if (this.inVehicle) {
+          this.toggleEnterExitVehicle();
+        }
       } else {
-        if (this.inDrone) this.toggleDroneMode();
-        const wantMoto = val === 'moto';
-        if (this.activeVehicle?.isMoto !== wantMoto) {
-          this.toggleMoto();
+        const targetVeh =
+          val === 'moto' ? this.moto : val === 'electric' ? this.electricCar : this.primaryCar;
+        if (this.inDrone || !this.inVehicle || this.activeVehicle !== targetVeh) {
+          this.switchToVehicle(targetVeh);
         }
       }
+      this.syncVehicleSelect();
       vehicleSel.blur();
     });
     document.getElementById('btn-auto-gear')!.addEventListener('click', () => {
@@ -1427,7 +1559,8 @@ class BadalonaGame {
         },
         this.elevation,
         this.chunks.collider,
-        (wx, wz, refY) => this.chunks.sampleDriveHeight(wx, wz, refY)
+        (wx, wz, refY) => this.chunks.sampleDriveHeight(wx, wz, refY),
+        this.chunks.lastDriveSurface
       );
 
       // Dynamic 3D collision physics for all Badalona recycling containers (knock them over & chain-react!)
@@ -1693,7 +1826,10 @@ class BadalonaGame {
         this.activeVehicle.driftIntensity,
         this.activeVehicle.isMoto,
         this.activeVehicle.stalled,
-        this.activeVehicle.luggingIntensity
+        this.activeVehicle.luggingIntensity,
+        this.chunks.lastDriveSurface,
+        this.activeVehicle.airborne,
+        this.activeVehicle.isElectric
       );
       focusPos = this.activeVehicle.position;
       focusHeading = this.activeVehicle.heading;

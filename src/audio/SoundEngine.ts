@@ -1,3 +1,5 @@
+import type { SurfaceType } from '../world/builders/RoadBuilder';
+
 /**
  * Pure Web Audio API procedural sound synthesizer:
  * - RPM-modulated car engine (dual detuned oscillators + lowpass filter)
@@ -15,6 +17,8 @@ export class SoundEngine {
   // Dedicated 1000cc Crossplane / MotoGP Superbike Exhaust & Ram-Air Intake Synth
   private motoOsc1: OscillatorNode | null = null;
   private motoOsc2: OscillatorNode | null = null;
+  private motoSubOsc: OscillatorNode | null = null;
+  private motoSubGain: GainNode | null = null;
   private motoIntakeOsc: OscillatorNode | null = null;
   private motoIntakeFilter: BiquadFilterNode | null = null;
   private motoIntakeGain: GainNode | null = null;
@@ -47,6 +51,19 @@ export class SoundEngine {
   private droneAirFilter: BiquadFilterNode | null = null;
   private droneAirGain: GainNode | null = null;
   private droneMasterGain: GainNode | null = null;
+  // Electric motor / inverter whine synth (smooth sine + filtered harmonic whine, zero combustion)
+  private evOsc1: OscillatorNode | null = null;
+  private evOsc2: OscillatorNode | null = null;
+  private evFilter: BiquadFilterNode | null = null;
+  private evGain: GainNode | null = null;
+  // Road surface rolling sound (asphalt / cobble / wood / gravel)
+  private surfaceFilter: BiquadFilterNode | null = null;
+  private surfaceNoiseGain: GainNode | null = null;
+  private surfacePulseFilter: BiquadFilterNode | null = null;
+  private surfacePulseGain: GainNode | null = null;
+  private surfacePulseModGain: GainNode | null = null;
+  private surfacePulseLfo: OscillatorNode | null = null;
+  private nextLooseTileTime = 0;
   private wasTurbo = false;
   public muted = false;
   public volume = 0.7;
@@ -223,6 +240,65 @@ export class SoundEngine {
     this.rocketSubOsc.start();
 
     brownSrc.start();
+
+    // === ROAD PAVEMENT ROLLING SYNTH (asphalt / cobble / wood / gravel) ===
+    this.surfaceFilter = this.ctx.createBiquadFilter();
+    this.surfaceFilter.type = 'bandpass';
+    this.surfaceFilter.frequency.value = 850;
+    this.surfaceFilter.Q.value = 0.8;
+    this.surfaceNoiseGain = this.ctx.createGain();
+    this.surfaceNoiseGain.gain.value = 0;
+    noiseSrc.connect(this.surfaceFilter);
+    this.surfaceFilter.connect(this.surfaceNoiseGain);
+    this.surfaceNoiseGain.connect(this.masterGain);
+
+    // Rhythmic texture layer for cobblestones, wooden planks, and gravel crunch
+    this.surfacePulseFilter = this.ctx.createBiquadFilter();
+    this.surfacePulseFilter.type = 'bandpass';
+    this.surfacePulseFilter.frequency.value = 340;
+    this.surfacePulseFilter.Q.value = 1.8;
+
+    this.surfacePulseLfo = this.ctx.createOscillator();
+    this.surfacePulseLfo.type = 'triangle';
+    this.surfacePulseLfo.frequency.value = 14;
+    const pulseDepth = this.ctx.createGain();
+    pulseDepth.gain.value = 0.48;
+    this.surfacePulseModGain = this.ctx.createGain();
+    this.surfacePulseModGain.gain.value = 0.52;
+    this.surfacePulseLfo.connect(pulseDepth);
+    pulseDepth.connect(this.surfacePulseModGain.gain);
+    this.surfacePulseLfo.start();
+
+    this.surfacePulseGain = this.ctx.createGain();
+    this.surfacePulseGain.gain.value = 0;
+    noiseSrc.connect(this.surfacePulseFilter);
+    this.surfacePulseFilter.connect(this.surfacePulseModGain);
+    this.surfacePulseModGain.connect(this.surfacePulseGain);
+    this.surfacePulseGain.connect(this.masterGain);
+
+    // === ELECTRIC CAR MOTOR / INVERTER WHINE ===
+    this.evOsc1 = this.ctx.createOscillator();
+    this.evOsc1.type = 'sine';
+    this.evOsc1.frequency.value = 110;
+    this.evOsc2 = this.ctx.createOscillator();
+    this.evOsc2.type = 'triangle';
+    this.evOsc2.frequency.value = 330;
+    this.evFilter = this.ctx.createBiquadFilter();
+    this.evFilter.type = 'bandpass';
+    this.evFilter.frequency.value = 420;
+    this.evFilter.Q.value = 1.4;
+    this.evGain = this.ctx.createGain();
+    this.evGain.gain.value = 0;
+
+    const evSubGain = this.ctx.createGain();
+    evSubGain.gain.value = 0.55;
+    this.evOsc1.connect(evSubGain);
+    evSubGain.connect(this.evGain);
+    this.evOsc2.connect(this.evFilter);
+    this.evFilter.connect(this.evGain);
+    this.evGain.connect(this.masterGain);
+    this.evOsc1.start();
+    this.evOsc2.start();
     noiseSrc.start();
 
     // === DEDICATED 1000CC CROSSPLANE / SUPERBIKE EXHAUST & RAM-AIR INTAKE SYNTH ===
@@ -234,7 +310,8 @@ export class SoundEngine {
     const firingPhases = [0, 0.75 * Math.PI, 1.25 * Math.PI, 1.5 * Math.PI];
     const cylWeights = [1.0, 0.91, 1.05, 0.94];
     for (let n = 1; n <= numHarm; n++) {
-      const env = Math.pow(n, 0.28) * Math.exp(-0.046 * n);
+      // Warm bass-heavy harmonic rolloff (strong fundamental & low-mid growl, no high-end buzz)
+      const env = Math.pow(n, -0.35) * Math.exp(-0.085 * n);
       let re = 0;
       let im = 0;
       for (let k = 0; k < 4; k++) {
@@ -249,12 +326,12 @@ export class SoundEngine {
       disableNormalization: false,
     });
 
-    // 2. 48-harmonic Ram-Air Intake PeriodicWave (screams open under throttle at high RPM!)
+    // 2. Mellow Ram-Air Intake PeriodicWave (warm induction pulse without vacuum-cleaner whine)
     const inReal = new Float32Array(49);
     const inImag = new Float32Array(49);
     for (let m = 1; m <= 12; m++) {
       const n = m * 4; // 4 induction strokes per 720° cycle
-      const env = Math.pow(m, 0.38) * Math.exp(-0.18 * m);
+      const env = Math.exp(-0.36 * m);
       inImag[n] = env;
     }
     const intakeWave = this.ctx.createPeriodicWave(inReal, inImag, {
@@ -284,10 +361,10 @@ export class SoundEngine {
     // Turbulent exhaust gas blast fed INTO the non-linear waveshaper so it pulses with every cylinder stroke!
     this.motoGasFilter = this.ctx.createBiquadFilter();
     this.motoGasFilter.type = 'bandpass';
-    this.motoGasFilter.frequency.value = 420;
-    this.motoGasFilter.Q.value = 1.35;
+    this.motoGasFilter.frequency.value = 210;
+    this.motoGasFilter.Q.value = 0.9;
     this.motoGasGain = this.ctx.createGain();
-    this.motoGasGain.gain.value = 0.24;
+    this.motoGasGain.gain.value = 0.08;
     noiseSrc.connect(this.motoGasFilter);
     this.motoGasFilter.connect(this.motoGasGain);
     this.motoGasGain.connect(this.motoPreDrive);
@@ -313,11 +390,11 @@ export class SoundEngine {
     pipeDelay.delayTime.value = 0.0022;
     const pipeDamp = this.ctx.createBiquadFilter();
     pipeDamp.type = 'lowpass';
-    pipeDamp.frequency.value = 2900;
+    pipeDamp.frequency.value = 1150;
     const pipeFb = this.ctx.createGain();
-    pipeFb.gain.value = 0.28;
+    pipeFb.gain.value = 0.24;
     const pipeWet = this.ctx.createGain();
-    pipeWet.gain.value = 0.36;
+    pipeWet.gain.value = 0.32;
     shaper.connect(pipeDelay);
     pipeDelay.connect(pipeDamp);
     pipeDamp.connect(pipeFb);
@@ -325,43 +402,63 @@ export class SoundEngine {
     pipeDamp.connect(pipeWet);
     pipeWet.connect(pipeSum);
 
-    // 3-Stage Superbike Acoustic Formant EQ:
-    // A) Deep chest-thumping exhaust resonance (118 Hz +8.5 dB — eliminates any thin/moped buzz!)
+    // 3-Stage Deep Superbike Exhaust Formant EQ:
+    // A) Sub-bass shelf + deep chest-thumping exhaust resonance (85..150 Hz)
+    const subShelfEq = this.ctx.createBiquadFilter();
+    subShelfEq.type = 'lowshelf';
+    subShelfEq.frequency.value = 110;
+    subShelfEq.gain.value = 6.5;
+
     const bassEq = this.ctx.createBiquadFilter();
     bassEq.type = 'peaking';
-    bassEq.frequency.value = 118;
-    bassEq.Q.value = 1.35;
-    bassEq.gain.value = 8.5;
+    bassEq.frequency.value = 135;
+    bassEq.Q.value = 1.0;
+    bassEq.gain.value = 7.0;
 
-    // B) Hollow titanium canister midrange bark (520..780 Hz)
+    // B) Warm low-mid exhaust body (320..460 Hz, tamed so it never sounds nasal)
     this.motoMidEq = this.ctx.createBiquadFilter();
     this.motoMidEq.type = 'peaking';
-    this.motoMidEq.frequency.value = 540;
-    this.motoMidEq.Q.value = 1.85;
-    this.motoMidEq.gain.value = 4.8;
+    this.motoMidEq.frequency.value = 340;
+    this.motoMidEq.Q.value = 1.0;
+    this.motoMidEq.gain.value = 1.2;
 
-    // C) Dynamic throttle-sensitive exhaust lowpass
+    // C) Dynamic throttle-sensitive exhaust lowpass (warm rolloff, zero resonant fizz)
     this.motoLpFilter = this.ctx.createBiquadFilter();
     this.motoLpFilter.type = 'lowpass';
-    this.motoLpFilter.frequency.value = 950;
-    this.motoLpFilter.Q.value = 1.55;
+    this.motoLpFilter.frequency.value = 520;
+    this.motoLpFilter.Q.value = 0.85;
 
     this.motoMasterGain = this.ctx.createGain();
     this.motoMasterGain.gain.value = 0;
 
-    pipeSum.connect(bassEq);
+    pipeSum.connect(subShelfEq);
+    subShelfEq.connect(bassEq);
     bassEq.connect(this.motoMidEq);
     this.motoMidEq.connect(this.motoLpFilter);
     this.motoLpFilter.connect(this.motoMasterGain);
 
-    // Parallel Ram-Air Airbox Induction Howl (wails under open throttle above 5,000 RPM!)
+    // Deep Sub-Bass Exhaust Thump Oscillator (clean triangle sub-rumble bypassing waveshaper)
+    this.motoSubOsc = this.ctx.createOscillator();
+    this.motoSubOsc.type = 'triangle';
+    this.motoSubOsc.frequency.value = 23;
+    const motoSubLp = this.ctx.createBiquadFilter();
+    motoSubLp.type = 'lowpass';
+    motoSubLp.frequency.value = 165;
+    motoSubLp.Q.value = 0.9;
+    this.motoSubGain = this.ctx.createGain();
+    this.motoSubGain.gain.value = 0.52;
+    this.motoSubOsc.connect(motoSubLp);
+    motoSubLp.connect(this.motoSubGain);
+    this.motoSubGain.connect(this.motoMasterGain);
+
+    // Subtle Warm Airbox Induction Pulse (kept low & smooth so it never whines like a vacuum)
     this.motoIntakeOsc = this.ctx.createOscillator();
     this.motoIntakeOsc.setPeriodicWave(intakeWave);
     this.motoIntakeOsc.frequency.value = 11.5;
     this.motoIntakeFilter = this.ctx.createBiquadFilter();
     this.motoIntakeFilter.type = 'bandpass';
-    this.motoIntakeFilter.frequency.value = 1100;
-    this.motoIntakeFilter.Q.value = 2.1;
+    this.motoIntakeFilter.frequency.value = 480;
+    this.motoIntakeFilter.Q.value = 1.1;
     this.motoIntakeGain = this.ctx.createGain();
     this.motoIntakeGain.gain.value = 0;
     this.motoIntakeOsc.connect(this.motoIntakeFilter);
@@ -371,6 +468,7 @@ export class SoundEngine {
     this.motoMasterGain.connect(this.masterGain);
     this.motoOsc1.start();
     this.motoOsc2.start();
+    this.motoSubOsc.start();
     this.motoIntakeOsc.start();
 
     // === QUADCOPTER DRONE SYNTH (4-rotor phasing hum + gentle prop air wash) ===
@@ -486,7 +584,10 @@ export class SoundEngine {
     driftIntensity = 0,
     isMoto = false,
     stalled = false,
-    luggingIntensity = 0
+    luggingIntensity = 0,
+    surface: SurfaceType = 'asphalt',
+    airborne = false,
+    isElectric = false
   ) {
     if (
       !this.initialized ||
@@ -516,11 +617,14 @@ export class SoundEngine {
     if (!inVehicle || stalled) {
       this.engineGain.gain.setTargetAtTime(0, now, stalled ? 0.045 : 0.08);
       if (this.motoMasterGain) this.motoMasterGain.gain.setTargetAtTime(0, now, stalled ? 0.045 : 0.08);
+      if (this.evGain) this.evGain.gain.setTargetAtTime(0, now, 0.05);
       if (!inVehicle) {
         this.screechGain.gain.setTargetAtTime(0, now, 0.06);
         this.screechToneGain.gain.setTargetAtTime(0, now, 0.06);
         this.scrapeGain.gain.setTargetAtTime(0, now, 0.04);
         this.scrapeOscGain.gain.setTargetAtTime(0, now, 0.04);
+        if (this.surfaceNoiseGain) this.surfaceNoiseGain.gain.setTargetAtTime(0, now, 0.06);
+        if (this.surfacePulseGain) this.surfacePulseGain.gain.setTargetAtTime(0, now, 0.06);
       }
       this.rocketNoiseGain.gain.setTargetAtTime(0, now, 0.08);
       this.rocketRumbleGain.gain.setTargetAtTime(0, now, 0.08);
@@ -562,25 +666,31 @@ export class SoundEngine {
 
       this.motoOsc1.frequency.setTargetAtTime(fCycle, now, 0.022);
       this.motoOsc2.frequency.setTargetAtTime(fCycle * 1.0045, now, 0.024);
+      if (this.motoSubOsc) {
+        this.motoSubOsc.frequency.setTargetAtTime(fCycle * 2.0, now, 0.022);
+      }
+      if (this.motoSubGain) {
+        this.motoSubGain.gain.setTargetAtTime(0.46 + throttle * 0.24 + (1 - normRpm) * 0.14, now, 0.03);
+      }
       this.motoIntakeOsc.frequency.setTargetAtTime(fCycle, now, 0.022);
 
       // Non-linear waveshaper drive slams harder when cracking the throttle open!
-      const drive = 0.82 + throttle * 1.15 + normRpm * 0.52;
+      const drive = 0.78 + throttle * 0.95 + normRpm * 0.38;
       this.motoPreDrive.gain.setTargetAtTime(drive, now, 0.025);
 
-      // Pulsed combustion gas blast scales with RPM & load (plus raspy overrun snarl off-throttle!)
-      const overrunRasp = throttle < 0.05 && normRpm > 0.25 ? 0.22 : 0;
-      this.motoGasFilter.frequency.setTargetAtTime(320 + normRpm * 1750 + throttle * 420, now, 0.03);
-      this.motoGasGain.gain.setTargetAtTime(0.18 + throttle * 0.26 + normRpm * 0.18 + overrunRasp, now, 0.03);
+      // Pulsed combustion gas blast kept low & throaty (plus subtle overrun burble off-throttle)
+      const overrunRasp = throttle < 0.05 && normRpm > 0.25 ? 0.09 : 0;
+      this.motoGasFilter.frequency.setTargetAtTime(180 + normRpm * 520 + throttle * 180, now, 0.03);
+      this.motoGasGain.gain.setTargetAtTime(0.06 + throttle * 0.08 + normRpm * 0.05 + overrunRasp, now, 0.03);
 
-      // Titanium canister mid-bark & wide-open throttle lowpass sweep up to 6.2 kHz scream!
-      this.motoMidEq.frequency.setTargetAtTime(500 + normRpm * 280, now, 0.04);
-      const lpCutoff = 680 + Math.pow(normRpm, 1.15) * 3900 + throttle * (1150 + normRpm * 950);
+      // Warm low-mid exhaust body & controlled lowpass sweep (deep rumble without high-end buzz)
+      this.motoMidEq.frequency.setTargetAtTime(320 + normRpm * 140, now, 0.04);
+      const lpCutoff = 340 + Math.pow(normRpm, 1.1) * 1450 + throttle * (420 + normRpm * 350);
       this.motoLpFilter.frequency.setTargetAtTime(lpCutoff, now, 0.03);
 
-      // Ram-Air Airbox induction howl swells aggressively under throttle!
-      this.motoIntakeFilter.frequency.setTargetAtTime(860 + normRpm * 1850, now, 0.03);
-      const intakeVol = Math.pow(throttle, 0.75) * (0.08 + normRpm * 0.28);
+      // Tamed Ram-Air induction pulse (low-mid warmth, no vacuum-cleaner hiss)
+      this.motoIntakeFilter.frequency.setTargetAtTime(420 + normRpm * 680, now, 0.03);
+      const intakeVol = Math.pow(throttle, 1.1) * (0.015 + normRpm * 0.045);
       this.motoIntakeGain.gain.setTargetAtTime(intakeVol, now, 0.025);
 
       // Heavy fuel-starvation / choke ("se ahoga al corte") when pinned at gear ceiling without upshifting!
@@ -590,15 +700,30 @@ export class SoundEngine {
       if (atLimiter) {
         // Drop filter cutoff during choke cycles so the engine audibly bogs/suffocates until upshift!
         this.motoLpFilter.frequency.setTargetAtTime(
-          chokeWave < 0.05 ? 720 : lpCutoff * 0.85,
+          chokeWave < 0.05 ? 380 : lpCutoff * 0.85,
           now,
           0.008
         );
       }
-      const targetOut = (0.19 + throttle * 0.14 + normRpm * 0.10) * limiterChop;
+      const targetOut = (0.24 + throttle * 0.16 + normRpm * 0.08) * limiterChop;
       this.motoMasterGain.gain.setTargetAtTime(targetOut, now, atLimiter ? 0.006 : 0.035);
+      if (this.evGain) this.evGain.gain.setTargetAtTime(0, now, 0.04);
+    } else if (isElectric && this.evOsc1 && this.evOsc2 && this.evFilter && this.evGain) {
+      // Mute combustion car & moto engines cleanly
+      this.engineGain.gain.setTargetAtTime(0, now, 0.03);
+      if (this.motoMasterGain) this.motoMasterGain.gain.setTargetAtTime(0, now, 0.03);
+      // Futuristic smooth electric motor hum + inverter harmonic whine proportional to speed & load
+      const evFrac = Math.min(1, speedKmh / 200);
+      const baseHz = 85 + evFrac * 410 + throttle * 24;
+      this.evOsc1.frequency.setTargetAtTime(baseHz, now, 0.03);
+      this.evOsc2.frequency.setTargetAtTime(baseHz * 3.04, now, 0.03);
+      this.evFilter.frequency.setTargetAtTime(320 + evFrac * 1450 + throttle * 260, now, 0.04);
+      const activeLoad = speedKmh > 1.2 || throttle > 0.05 ? 1 : 0;
+      const evVol = activeLoad * (0.018 + evFrac * 0.055 + throttle * 0.045);
+      this.evGain.gain.setTargetAtTime(evVol, now, 0.04);
     } else {
       if (this.motoMasterGain) this.motoMasterGain.gain.setTargetAtTime(0, now, 0.04);
+      if (this.evGain) this.evGain.gain.setTargetAtTime(0, now, 0.04);
       // When lugging in too high a gear, engine chugs/sputters unevenly at low RPM ("traqueteo mecánico")
       const lugChop =
         luggingIntensity > 0.05 ? 0.52 + 0.48 * Math.sin(now * 44) : 1.0;
@@ -661,6 +786,114 @@ export class SoundEngine {
       this.rocketRumbleGain.gain.setTargetAtTime(0, now, 0.14);
       this.rocketSubGain.gain.setTargetAtTime(0, now, 0.12);
     }
+
+    // === ROAD SURFACE ROLLING SOUND ===
+    if (
+      this.surfaceFilter &&
+      this.surfaceNoiseGain &&
+      this.surfacePulseFilter &&
+      this.surfacePulseGain &&
+      this.surfacePulseLfo
+    ) {
+      const rollFactor = airborne || speedKmh < 1.5 ? 0 : Math.min(1, speedKmh / 95);
+      if (rollFactor <= 0.005) {
+        this.surfaceNoiseGain.gain.setTargetAtTime(0, now, 0.05);
+        this.surfacePulseGain.gain.setTargetAtTime(0, now, 0.05);
+      } else {
+        const speedMs = speedKmh / 3.6;
+        if (surface === 'asphalt') {
+          // Smooth, subtle high-mid tire whoosh on paved road
+          this.surfaceFilter.frequency.setTargetAtTime(680 + rollFactor * 520, now, 0.06);
+          this.surfaceFilter.Q.setTargetAtTime(0.7, now, 0.06);
+          this.surfaceNoiseGain.gain.setTargetAtTime(0.012 + rollFactor * 0.036, now, 0.06);
+          this.surfacePulseGain.gain.setTargetAtTime(0, now, 0.06);
+        } else if (surface === 'cobble') {
+          // Rhythmic stone-paver / cobblestone clatter on pedestrian streets
+          this.surfaceFilter.frequency.setTargetAtTime(340 + rollFactor * 160, now, 0.05);
+          this.surfaceFilter.Q.setTargetAtTime(1.1, now, 0.05);
+          this.surfaceNoiseGain.gain.setTargetAtTime(0.025 + rollFactor * 0.045, now, 0.05);
+          this.surfacePulseFilter.frequency.setTargetAtTime(290 + rollFactor * 180, now, 0.05);
+          this.surfacePulseFilter.Q.setTargetAtTime(1.7, now, 0.05);
+          this.surfacePulseLfo.frequency.setTargetAtTime(Math.max(5, Math.min(46, speedMs * 2.2)), now, 0.04);
+          this.surfacePulseGain.gain.setTargetAtTime(0.04 + rollFactor * 0.095, now, 0.05);
+          // Loose stone/panot tile "clon-clon" double-thud (front + rear axle)
+          if (speedKmh >= 3.5 && now >= this.nextLooseTileTime) {
+            const axleDelay = Math.max(0.045, Math.min(0.28, 2.6 / Math.max(1.2, speedMs)));
+            const clackIntensity = Math.min(1, 0.35 + rollFactor * 0.65);
+            this.playLooseTileClack(clackIntensity, axleDelay);
+            const interval = Math.max(0.24, Math.min(1.1, (4.5 / Math.max(1.5, speedMs)) * (0.65 + Math.random() * 0.85)));
+            this.nextLooseTileTime = now + interval;
+          }
+        } else if (surface === 'wood') {
+          // Warm, hollow wooden plank resonance (e.g. Pont del Petroli / boardwalks)
+          this.surfaceFilter.frequency.setTargetAtTime(220 + rollFactor * 90, now, 0.05);
+          this.surfaceFilter.Q.setTargetAtTime(2.6, now, 0.05);
+          this.surfaceNoiseGain.gain.setTargetAtTime(0.022 + rollFactor * 0.04, now, 0.05);
+          this.surfacePulseFilter.frequency.setTargetAtTime(195 + rollFactor * 85, now, 0.05);
+          this.surfacePulseFilter.Q.setTargetAtTime(3.4, now, 0.05);
+          this.surfacePulseLfo.frequency.setTargetAtTime(Math.max(4, Math.min(34, speedMs * 1.15)), now, 0.04);
+          this.surfacePulseGain.gain.setTargetAtTime(0.045 + rollFactor * 0.105, now, 0.05);
+        } else {
+          // Default gravel / dirt / off-road crunch
+          this.surfaceFilter.frequency.setTargetAtTime(1350 + rollFactor * 750, now, 0.05);
+          this.surfaceFilter.Q.setTargetAtTime(0.95, now, 0.05);
+          this.surfaceNoiseGain.gain.setTargetAtTime(0.032 + rollFactor * 0.072, now, 0.05);
+          this.surfacePulseFilter.frequency.setTargetAtTime(1650 + rollFactor * 600, now, 0.05);
+          this.surfacePulseFilter.Q.setTargetAtTime(1.4, now, 0.05);
+          this.surfacePulseLfo.frequency.setTargetAtTime(Math.max(8, Math.min(54, speedMs * 3.6)), now, 0.04);
+          this.surfacePulseGain.gain.setTargetAtTime(0.03 + rollFactor * 0.07, now, 0.05);
+        }
+      }
+    }
+  }
+
+  /**
+   * Hollow double "clon-clon" thud of loose cobblestones/panot tiles under front & rear wheels.
+   */
+  private playLooseTileClack(intensity: number, rearDelaySec: number) {
+    if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
+    const triggerTap = (delay: number, gainScale: number) => {
+      if (!this.ctx || !this.masterGain) return;
+      const t0 = this.ctx.currentTime + delay;
+      const baseFreq = (155 + Math.random() * 45) * gainScale;
+      const peakGain = (0.055 + intensity * 0.075) * gainScale;
+
+      // Hollow stone-slab body ("clon")
+      const osc = this.ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(baseFreq, t0);
+      osc.frequency.exponentialRampToValueAtTime(64 + Math.random() * 14, t0 + 0.062);
+
+      // Subtle ceramic/stone knock overtone
+      const tapOsc = this.ctx.createOscillator();
+      tapOsc.type = 'sine';
+      tapOsc.frequency.setValueAtTime(baseFreq * 1.85, t0);
+      tapOsc.frequency.exponentialRampToValueAtTime(110, t0 + 0.032);
+
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.001, t0);
+      g.gain.linearRampToValueAtTime(peakGain, t0 + 0.005);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.075);
+
+      const tapG = this.ctx.createGain();
+      tapG.gain.setValueAtTime(0.001, t0);
+      tapG.gain.linearRampToValueAtTime(peakGain * 0.45, t0 + 0.003);
+      tapG.gain.exponentialRampToValueAtTime(0.001, t0 + 0.036);
+
+      osc.connect(g);
+      tapOsc.connect(tapG);
+      g.connect(this.masterGain);
+      tapG.connect(this.masterGain);
+
+      osc.start(t0);
+      osc.stop(t0 + 0.08);
+      tapOsc.start(t0);
+      tapOsc.stop(t0 + 0.04);
+    };
+
+    // Front wheel hits loose tile, then rear wheel hits it right after ("clon-clon")
+    triggerTap(0, 1.0);
+    triggerTap(rearDelaySec, 0.85);
   }
 
   /**
@@ -1261,19 +1494,49 @@ export class SoundEngine {
     this.unlock();
     if (!this.ctx || !this.masterGain || this.muted) return;
     const now = this.ctx.currentTime;
-    const freqs = isMoto ? [520, 650] : [392, 494];
-    for (const freq of freqs) {
-      const osc = this.ctx.createOscillator();
-      const gain = this.ctx.createGain();
-      osc.type = 'sawtooth';
-      osc.frequency.value = freq;
-      gain.gain.setValueAtTime(0.001, now);
-      gain.gain.exponentialRampToValueAtTime(0.18, now + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
-      osc.connect(gain);
-      gain.connect(this.masterGain);
-      osc.start(now);
-      osc.stop(now + 0.3);
-    }
+    // Progressive angelic Maj9 arpeggiated chord (warm sine + soft triangle through lowpass)
+    const chord = isMoto
+      ? [329.63, 493.88, 622.25, 739.99, 830.61] // E4 - B4 - D#5 - F#5 - G#5
+      : [261.63, 392.0, 493.88, 587.33, 659.25]; // C4 - G4 - B4 - D5 - E5
+
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(1600, now);
+    lp.frequency.exponentialRampToValueAtTime(2600, now + 0.35);
+    lp.Q.value = 0.7;
+    lp.connect(this.masterGain);
+
+    chord.forEach((freq, idx) => {
+      if (!this.ctx) return;
+      const t0 = now + idx * 0.055;
+      const dur = 0.72 + idx * 0.06;
+
+      const osc1 = this.ctx.createOscillator();
+      osc1.type = 'sine';
+      osc1.frequency.value = freq;
+
+      const osc2 = this.ctx.createOscillator();
+      osc2.type = 'triangle';
+      osc2.frequency.value = freq * 1.003; // gentle shimmer detune
+
+      const g = this.ctx.createGain();
+      const peak = 0.065 - idx * 0.005;
+      g.gain.setValueAtTime(0.0008, t0);
+      g.gain.linearRampToValueAtTime(peak, t0 + 0.065);
+      g.gain.exponentialRampToValueAtTime(0.0008, t0 + dur);
+
+      const g2 = this.ctx.createGain();
+      g2.gain.value = 0.35;
+
+      osc1.connect(g);
+      osc2.connect(g2);
+      g2.connect(g);
+      g.connect(lp);
+
+      osc1.start(t0);
+      osc2.start(t0);
+      osc1.stop(t0 + dur + 0.02);
+      osc2.stop(t0 + dur + 0.02);
+    });
   }
 }

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { OSMRoad, WorldChunkData, WorldManifest } from '../types';
+import type { SurfaceType } from './builders/RoadBuilder';
 import { ElevationService } from './ElevationService';
 import { SpatialGrid } from './SpatialGrid';
 import { createSharedCityMaterials, type SharedCityMaterials } from './SharedMaterials';
@@ -68,6 +69,7 @@ export class ChunkManager {
   raycaster = new THREE.Raycaster();
   downVec = new THREE.Vector3(0, -1, 0);
   rayOrigin = new THREE.Vector3();
+  public lastDriveSurface: SurfaceType = 'gravel';
 
   constructor(manifest: WorldManifest, elevation: ElevationService) {
     this.manifest = manifest;
@@ -731,29 +733,41 @@ export class ChunkManager {
     const cs = this.manifest.chunkSize;
     const chKey = `${Math.floor(x / cs)}_${Math.floor(z / cs)}`;
     const ch = this.loaded.get(chKey);
-    if (!ch || ch.drivableSurfaces.length === 0) return baseTerrainY;
+    if (!ch || ch.drivableSurfaces.length === 0) {
+      this.lastDriveSurface = 'gravel';
+      return baseTerrainY;
+    }
 
     this.rayOrigin.set(x, refY + 2.8, z);
     this.raycaster.set(this.rayOrigin, this.downVec);
     this.raycaster.far = 6.2;
 
     const hits = this.raycaster.intersectObjects(ch.drivableSurfaces, false);
-    if (hits.length === 0) return baseTerrainY;
+    if (hits.length === 0) {
+      this.lastDriveSurface = 'gravel';
+      return baseTerrainY;
+    }
 
     // Pick the rendered surface closest to the car's current vertical position (handles bridges & tunnels cleanly!)
     // When multiple coplanar road/sidewalk layers exist at the same level (within 0.4m), take the highest rendered surface!
+    let bestHit = hits[0];
     let bestY = hits[0].point.y;
     let bestDiff = Math.abs(bestY - refY);
     for (let i = 1; i < hits.length; i++) {
       const hy = hits[i].point.y;
       const diff = Math.abs(hy - refY);
       if (Math.abs(hy - bestY) < 0.45) {
-        if (hy > bestY) bestY = hy;
+        if (hy > bestY) {
+          bestY = hy;
+          bestHit = hits[i];
+        }
       } else if (diff < bestDiff) {
         bestDiff = diff;
         bestY = hy;
+        bestHit = hits[i];
       }
     }
+    this.lastDriveSurface = (bestHit.object.userData.surfaceType as SurfaceType) || 'gravel';
     return bestY + 0.02 + bumpBoost;
   }
 
